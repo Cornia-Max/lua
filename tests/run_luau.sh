@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Runs the Lua tests on the real Luau VM (the VM Roblox uses).
+#   1. compiles UndyingHeroAI.lua with luau-compile (syntax check)
+#   2. brain spec: BRAIN section + tests/brain_spec.luau
+#   3. runtime smoke test: mocked Roblox + full script + tests/roblox_mock_steps.luau
+set -euo pipefail
+cd "$(dirname "$0")/.."
+command -v luau >/dev/null || { echo "luau not found: https://github.com/luau-lang/luau/releases"; exit 1; }
+mkdir -p build
+
+echo "== luau-compile (syntax) =="
+luau-compile --binary UndyingHeroAI.lua > /dev/null && echo "ok"
+
+echo "== brain spec =="
+{
+  echo 'local Brain = (function()'
+  sed -n '/^--@@BRAIN_BEGIN/,/^--@@BRAIN_END/p' UndyingHeroAI.lua
+  echo 'end)()'
+  cat tests/brain_spec.luau
+} > build/brain_spec_combined.luau
+luau build/brain_spec_combined.luau
+
+if [ -f tests/roblox_mock.luau ]; then
+  echo "== roblox runtime smoke test (mocked services) =="
+  cat tests/roblox_mock.luau UndyingHeroAI.lua tests/roblox_mock_steps.luau > build/roblox_mock_combined.luau
+  luau build/roblox_mock_combined.luau
+fi
