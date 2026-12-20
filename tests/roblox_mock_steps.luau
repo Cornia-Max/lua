@@ -403,6 +403,7 @@ for _, e in ipairs(VIMLog) do if e.kind == "key" then held2[e.key] = e.down end 
 local stuck2 = {}
 for k, v in pairs(held2) do if v then stuck2[#stuck2 + 1] = k end end
 check("no AI keys left held after take-over", #stuck2 == 0, table.concat(stuck2, ","))
+RunFrames(15)        -- (a change within a fifth of a second of the last one is dropped as a double-fire)
 MockUIS.InputBegan:Fire(keyP, false)
 check("P hands control back to the AI", api.State.enabled == true)
 api.Settings.TakeOverOnMove = false
@@ -414,6 +415,7 @@ api.Settings.TakeOverOnMove = true
 MockUIS.InputChanged:Fire({ UserInputType = Enum.UserInputType.Gamepad1, KeyCode = Enum.KeyCode.Thumbstick1,
   Position = Vector3.new(0.9, 0, 0) }, false)
 check("moving a gamepad stick takes control", api.State.enabled == false)
+RunFrames(15)
 MockUIS.InputBegan:Fire(keyP, false)
 check("and P hands it back again", api.State.enabled == true)
 
@@ -449,6 +451,7 @@ do
     api.Settings.Character)
   local seenKits = { [api.Settings.Character] = true }
   for _ = 1, 14 do
+    RunFrames(10)      -- taps a person can make: one press per tap
     api.Panel.buttons.Char.Activated:Fire()
     if api.Settings.Character ~= "Auto" then seenKits[api.Settings.Character] = true end
     if api.Settings.Character == "Auto" then break end
@@ -509,7 +512,7 @@ do
   local tornado = NewPart("Tornado", MyRoot.Position)
   tornado.Size = Vector3.new(12, 20, 12)
   thrown:Add(tornado)
-  RunFrames(20)
+  RunFrames(40)                    -- (an effect has to last a third of a second to count)
   check("effect seen as a hazard", api.State.hazards ~= nil and #api.State.hazards == 1 and api.brain.hazards[1] ~= nil)
   api.brain.ready.evasive = nil
   MyHum.PlatformStand = true
@@ -588,6 +591,41 @@ do
   api.Input.click()
   check("a menu it can't locate is hidden before it punches", MockWindUI.window.Closed == true)
   check("not a blind click", api.State.selfClickBlind == false)
+end
+
+-- HOTKEYS can never be the AI's own keys, and a double-fired tap flips once
+do
+  RunFrames(15)
+  api.SetEnabled(true)
+  RunFrames(15)
+  -- the menu's key bind fires for the block key (as if the bind had ended up on F)
+  E["AI on/off key"].Callback("F")
+  check("a hotkey callback for one of the AI's own keys is ignored", api.State.enabled == true)
+  local fm = api.brain.cfg.fightMode
+  E["Fight mode key"].Callback("Q")
+  check("same for fight mode", api.brain.cfg.fightMode == fm)
+  -- a bind sitting on an AI key falls back to the default in our own listener
+  local saved = E["AI on/off key"].Value
+  E["AI on/off key"].Value = "F"
+  MockUIS.InputBegan:Fire({ UserInputType = Enum.UserInputType.Keyboard, KeyCode = Enum.KeyCode.F }, false)
+  check("pressing the block key never switches the AI", api.State.enabled == true)
+  E["AI on/off key"].Value = saved
+  -- one tap that fires twice: one change, not on-then-off
+  local aiBtn = api.Panel.buttons.AI
+  api.State.selfClickAt = -10
+  aiBtn.Activated:Fire()
+  aiBtn.Activated:Fire()
+  check("a tap that fires twice flips it once", api.State.enabled == false)
+  RunFrames(15)
+  E["AI Enabled"].Callback(true)
+  E["AI Enabled"].Callback(false)
+  check("on-then-off within a moment is dropped", api.State.enabled == true and (api.State.flapsDropped or 0) >= 1)
+  check("on/off history kept for diagnostics", string.find(api.Diagnostics(), "on/off history: ", 1, true) ~= nil)
+  local opts = E["AI on/off key"].Config
+  check("the AI's keys can't be picked as hotkeys", type(opts.Blacklist) == "table" and #opts.Blacklist >= 8,
+    opts.Blacklist and #opts.Blacklist)
+  check("hotkeys can be re-bound on a PC", opts.CanChange == true)
+  RunFrames(15)
 end
 
 -- NATURAL CAMERA and HUMANIZE

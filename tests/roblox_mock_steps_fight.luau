@@ -67,7 +67,7 @@ if SCEN == "effects" then
   core:Add(NewInstance("ParticleEmitter", "Wind"))
   rawset(model, "GetBoundingBox", function() return CFrame.new(core.Position), Vector3.new(10, 18, 10) end)
   thrown:Add(model)
-  RunFrames(20, function() core.Position = core.Position + Vector3.new(-0.05, 0, 0) end)
+  RunFrames(40, function() core.Position = core.Position + Vector3.new(-0.05, 0, 0) end)
   local hz = names()["Effect"]
   check("a model-built tornado is seen", hz ~= nil)
   check("its size comes from the whole model", hz ~= nil and hz.radius >= 4.5, hz and hz.radius)
@@ -88,7 +88,7 @@ if SCEN == "effects" then
   local ours = NewPart("Tornado", MyRoot.Position + Vector3.new(0, 0, -3))
   ours.Size = Vector3.new(10, 16, 10)
   thrown:Add(ours)
-  RunFrames(20)
+  RunFrames(40)
   local oh = names()["Tornado"]
   check("our own effect is marked as ours", oh ~= nil and oh.mine == true)
   check("our own effect doesn't make us run", #api.brain.hazards == 0, #api.brain.hazards)

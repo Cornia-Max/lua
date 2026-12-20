@@ -73,8 +73,10 @@ P.buttons.CamLock.Activated:Fire()
 check("camera button: natural mode keeps the camera under AI control", api.Settings.CameraMode == "Natural" and api.brain.cfg.cameraLock == true,
   api.Settings.CameraMode)
 check("camera button shows the mode", string.find(P.buttons.CamLock.Text, "NATURAL", 1, true) ~= nil, P.buttons.CamLock.Text)
+RunFrames(10)
 P.buttons.CamLock.Activated:Fire()
 check("camera button: off", api.Settings.CameraMode == "Off" and api.brain.cfg.cameraLock == false, api.Settings.CameraMode)
+RunFrames(10)
 P.buttons.CamLock.Activated:Fire()
 check("camera button: back to lock", api.Settings.CameraMode == "Lock" and api.brain.cfg.cameraLock == cam0, api.Settings.CameraMode)
 

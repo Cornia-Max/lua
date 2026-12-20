@@ -90,7 +90,10 @@ Up to version 2.2 it could switch itself off in two ways. Both are fixed:
 - **Its own punch click landed on the menu or the AI button.** A button now ignores a press only when the AI's own click landed on that very button, so your taps always count. Every window the menu library puts on screen is found and avoided. A menu the script can't locate is hidden before it punches, and on phones the menu hides when you switch the AI on (**MENU** brings it back).
 - **Its own W, A, S, D or Space presses were read as you taking control.** Keys the AI holds or pressed in the last second no longer count, and on phones key presses never count (there is no keyboard, so every key press is the AI's own).
 
-If it goes off again, the notification says what switched it off, and so does **Debug → Copy diagnostics** (the line `last switched off by`).
+- **A hotkey ended up on one of the AI's own keys.** The menu re-binds a hotkey when you tap its row and then press a key. If a row was tapped by accident, the AI's next key press (block, dash) became the AI on/off key, and from then on every block or dash switched it off. Now a hotkey press made by the AI itself never counts, the AI's keys can't be picked as hotkeys, and hotkeys can't be re-bound on a phone.
+- **A tap that fired twice.** A change within a fifth of a second of the last one is dropped, so one tap can't switch it on and straight off again.
+
+I confirmed how the menu library behaves by reading its source (its switches, key binds and window), not by running the real game. If it still goes off, the panel shows what did it (`Off: ...`), and **Debug → Copy diagnostics** has the whole on/off history. Send me that line.
 
 ## Camera and Humanize
 
@@ -251,13 +254,13 @@ Latest results, at 90 ms simulated ping:
 
 | Check | Result |
 |---|---|
-| Brain spec (Luau) | 461 passed, 0 failed |
-| Roblox run: normal start on PC | 135 passed, 0 failed |
+| Brain spec (Luau) | 469 passed, 0 failed |
+| Roblox run: normal start on PC | 143 passed, 0 failed |
 | Roblox run: phone, no WindUI, controls fighting back | 48 passed, 0 failed |
 | Roblox run: start-up breaks halfway | 13 passed, 0 failed |
 | Real-game fight scenarios (8) | 41 passed, 0 failed |
 | Normal gauntlet, 12 seeds (the test requires all wins) | 12 of 12 won |
-| Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 10 of 12 won |
+| Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 11 of 12 won |
 | Brutal gauntlet (two bots attack at once, tougher bots) | 0 of 12 won |
 | Brain cost | about 0.45 ms per update in Fengari |
 | Prediction A/B at 150 ms ping, 16 seeds | Bullets hit 78% with prediction on vs 76% off; skills 50.5% vs 47.6% (measured on version 2.2) |
@@ -315,7 +318,7 @@ The breakdown of what hit the punch trap AI found two problems, both now fixed:
 
 Version 2.3 against the old movement and targeting settings (`standoff` on, `directClose` off, `stickyTarget` off), 30 fights: the new defaults won 17, the old settings 13.
 
-On Hard, version 2.3 wins 10 of 12 (2.2 won 9). With 12 seeds, runs swing by about two wins, so that is not a clear gain. Brutal still beats it every time: two bots attacking at once is its weakest spot.
+On Hard, version 2.3 wins 11 of 12 (2.2 won 9). With 12 seeds, runs swing by about two wins, so that is not a clear gain. Brutal still beats it every time: two bots attacking at once is its weakest spot.
 
 The prediction gain is real but small, because the arena's bots move predictably. The arena is a test bed and not the real game: TSB's hitboxes, animation ids and timings differ, so tune the AnimDB and the cooldowns in `Brain.KITS` against the real game.
 

@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   UNDYING HERO AI  ::  an AI that plays The Strongest Battlegrounds
-  Version 2.3.0-exp   (single-file build)
+  Version 2.3.1-exp   (single-file build)
 ================================================================================
 
   WHAT THIS IS
@@ -101,8 +101,14 @@
     click landed on that button, a menu it can't locate on screen is hidden
     before it punches (on phones the menu hides when you switch the AI on:
     MENU brings it back), and on phones key presses never count as taking
-    control. If it ever goes off again, the notification says what did it,
-    and so does Debug tab -> Copy diagnostics ("last switched off by").
+    control. Also: a hotkey press made by the AI itself never counts and the
+    AI's own keys can't be picked as hotkeys (the menu re-binds a hotkey when
+    you tap its row and press a key: the AI's next key press would have been
+    taken, and from then on every block or dash switched it off); hotkeys
+    can't be re-bound on a phone; a tap that fires twice flips it once; and
+    no key is sent after it has been switched off.
+    If it ever goes off again, the panel shows what did it ("Off: ..."), and
+    Debug tab -> Copy diagnostics has the whole on/off history.
 
   CAMERA (Camera tab, or Humanize on the Main tab)
     Lock     the view snaps onto the target (default).
@@ -220,7 +226,7 @@ local Brain = (function()
 --@@BRAIN_BEGIN
 local Brain = {}
 Brain.__index = Brain
-Brain.VERSION = "2.3.0-exp"
+Brain.VERSION = "2.3.1-exp"
 
 local sqrt, abs, floor, exp, log = math.sqrt, math.abs, math.floor, math.exp, math.log
 local cos, sin = math.cos, math.sin
@@ -1095,6 +1101,10 @@ function Brain:_observe(o, m, now)
     m.dash = nil
   end
   m.px, m.pz, m.vx, m.vz = o.pos.x, o.pos.z, vx, vz
+  if fin(o.pos.y) then
+    m.dy = o.pos.y - (m.py or o.pos.y)
+    m.py = o.pos.y
+  end
   m.lastT, m.lastSeen = now, now
 
   -- action stream ("animation reading")
@@ -1559,21 +1569,31 @@ function Brain:_threat(foes, projectiles, me, now)
     local o = foes[i]
     -- jumping at us in the middle of their string, or onto our guard: the M1
     -- in the air is a downslam, and a downslam goes through block
+    local slamming = false
     if cfg.readDownslam and not o.ragdolled and not o.stunned and o._d < 8 and o._facing > 0.4 then
       local up = (o.pos.y or 0) - (me.pos.y or 0)
       local vy = 0
       if o.vel and fin(o.vel.y) then vy = o.vel.y end
       local sw = o._m and o._m.swing
       local stringing = sw ~= nil and sw.what == "swing" and now - sw.inst < 0.9
-      if (up > 2.5 or vy > 14) and (stringing or self.blocking) and self:_noticed("s" .. tostring(o.id), now) then
-        local score = 8 - o._d * 0.2
-        if score > bestScore then
-          bestScore = score
-          best = { kind = "slam", src = o, d = o._d }
+      -- in the air (going up or coming down), not merely standing higher up
+      -- on stairs or a crater rim
+      local moving = abs(vy) > 6 or abs((o._m and o._m.dy) or 0) > 0.05
+      if (vy > 14 or (up > 2.5 and moving)) and (stringing or self.blocking) then
+        slamming = true
+        if self:_noticed("s" .. tostring(o.id), now) then
+          -- (scored above anything their own swing would score: a guard doesn't stop this)
+          local score = 12 - o._d * 0.2
+          if score > bestScore then
+            bestScore = score
+            best = { kind = "slam", src = o, d = o._d }
+          end
         end
       end
     end
-    if o.attacking and not o.ragdolled and not o.stunned then
+    if slamming then
+      -- handled above
+    elseif o.attacking and not o.ragdolled and not o.stunned then
       local reach = tonumber(o.attackRange) or cfg.assumedEnemyReach
       local kind = normKind(o.attackKind)
       local ranged = (kind == "ranged" or kind == "beam")
@@ -1656,7 +1676,14 @@ function Brain:_pickTarget(foes)
     end
     if cur then
       local held = self.now - (self.targetSince or -100)
-      local keep = held < (cfg.targetHold or 6) or cur._d <= self.kit.m1Range + 4
+      local keep = true
+      if cur._d > 25 and held > (cfg.targetHold or 6) then
+        -- they've been far off for a while and someone else is right here
+        for i = 1, #foes do
+          local o = foes[i]
+          if o ~= cur and o.targetable ~= false and o._d < 10 and self:_hostile(o, self.now) then keep = false end
+        end
+      end
       if cur._d > 12 then
         for i = 1, #foes do
           local o = foes[i]
@@ -2341,7 +2368,7 @@ function Brain:_defend(it, me, foes, threat, free, now, lat)
   -- or missed, and never at someone standing in their own counter stance.
   local csrc = threat.src
   if csrc and threat.kind == "melee" then
-    if fin(csrc.actionT) and now - csrc.actionT > (cfg.counterFresh or 0.2) then readOk = false end
+    if fin(csrc.actionT) and now - csrc.actionT > (cfg.counterFresh or 0.2) + (cfg.reactionTime or 0) then readOk = false end
     if csrc.countering then readOk = false end
     local reach = (tonumber(csrc.attackRange) or cfg.assumedEnemyReach) + 0.5
     if csrc._d and csrc._d > reach then readOk = false end
@@ -3215,7 +3242,14 @@ function Brain:_readHazards(list)
         if type(h.vel) == "table" and fin(h.vel.x) and fin(h.vel.z) then
           px, pz = px + h.vel.x * 0.3, pz + h.vel.z * 0.3
         end
-        out[#out + 1] = { pos = { x = px, y = h.pos.y, z = pz }, radius = clamp(r, 1, 30), name = h.name }
+        local hgt = tonumber(h.height)
+        if not fin(hgt) then hgt = 8 end
+        local hz = { pos = { x = px, y = h.pos.y, z = pz }, radius = clamp(r, 1, 30), name = h.name, height = hgt }
+        -- one we already gave up running from (see the exit in update)
+        local ig = self.hazIgnore
+        local ignored = ig ~= nil and self.now < ig.untilT
+                        and (hyp(px - ig.x, pz - ig.z) < 5 or (ig.name ~= nil and ig.name == h.name))
+        if not ignored then out[#out + 1] = hz end
       end
     end
   end
@@ -3241,7 +3275,10 @@ function Brain:_inHazard(me)
   if not hz or not self.cfg.avoidHazards then return nil end
   for i = 1, #hz do
     local h = hz[i]
-    if hyp(me.pos.x - h.pos.x, me.pos.z - h.pos.z) < h.radius + 0.5 then return h end
+    -- on our level only: something far overhead or below can't touch us
+    local dy = 0
+    if fin(h.pos.y) and fin(me.pos.y) then dy = abs(h.pos.y - me.pos.y) end
+    if dy <= (h.height or 8) * 0.5 + 4 and hyp(me.pos.x - h.pos.x, me.pos.z - h.pos.z) < h.radius + 0.5 then return h end
   end
   return nil
 end
@@ -3406,6 +3443,24 @@ function Brain:update(snap, dt)
   -- inside a lingering effect (a tornado, a whirlpool, a pull): get out now.
   -- A dash beats a pull that walking can't; otherwise walk straight out. The
   -- fight goes on once we're clear.
+  -- (An effect that stays on top of us however far we run isn't a place we
+  -- can leave: a status effect, an aura. After 1.5 s of trying, fight on.)
+  if trap then
+    local hs = self.hazStay
+    if not hs or now - hs.seen > 0.5 then
+      hs = { t = now }
+      self.hazStay = hs
+    end
+    hs.seen = now
+    if now - hs.t > 1.5 then
+      -- one glued to us (it moved along while we ran) is ignored by name, wherever it goes
+      local glued = hyp(trap.pos.x - me.pos.x, trap.pos.z - me.pos.z) < 2.5
+      self.hazIgnore = { x = trap.pos.x, z = trap.pos.z, untilT = now + 8, name = glued and trap.name or nil }
+      self.hazStay = nil
+      self.stats.hazardGiveUps = (self.stats.hazardGiveUps or 0) + 1
+      trap = nil
+    end
+  end
   if trap then
     self.route = nil
     self.stats.hazardExits = (self.stats.hazardExits or 0) + 1
@@ -4169,8 +4224,18 @@ local function main()
   function Input.click(force)
     local x, y = clickPoint()
     if not x then
-      -- our own menus cover every spot it could click: get the menu out of the way
-      if hideMenuForPunches() then x, y = clickPoint() end
+      -- our own menus cover every spot it could click. Hide the menu once;
+      -- if you open it again yourself, punches wait until you close it.
+      if not State.menuAutoHidden then
+        State.menuAutoHidden = true
+        if hideMenuForPunches() then x, y = clickPoint() end
+      elseif not force then
+        if os.clock() - (State.pausedNoteAt or -10) > 6 then
+          State.pausedNoteAt = os.clock()
+          notify("Undying Hero AI", "Menu open: punches wait until you close it (no free spot on screen to click)")
+        end
+        return
+      end
     end
     if not x then
       if not force then return end
@@ -4387,10 +4452,19 @@ local function main()
       pcall(function()
         local root = model:FindFirstChild("HumanoidRootPart")
         local action, kind, range, id, sure = classify(trackObj, root)
-        if Settings.AnimLogger and not AnimDB[id] then logAnim(model, id, action, trackObj) end
+        if Settings.AnimLogger and not (AnimDB[id] or AnimDB[string.match(id, "%d+") or ""]) then
+          logAnim(model, id, action, trackObj)
+        end
         if action then
           local t = now()
-          State.lastDecision = -10     -- think on the very next frame: this may be a swing at us
+          -- someone else, close by: think on the very next frame, this may be a swing at us
+          pcall(function()
+            local mine = LocalPlayer.Character
+            local mr = mine and mine:FindFirstChild("HumanoidRootPart")
+            if model ~= mine and mr and root and (root.Position - mr.Position).Magnitude < 30 then
+              State.lastDecision = -10
+            end
+          end)
           info.action, info.kind, info.range, info.start = action, kind, range, t
           info.sure = sure == true
           local len = trackObj.Length
@@ -4607,7 +4681,7 @@ local function main()
   local DANGER_WORDS = { "tornado", "whirl", "wind", "storm", "vortex", "cyclone", "twister", "hurricane",
                          "singular", "blackhole", "pull", "suck", "coffin", "prison", "cage", "trap", "flame",
                          "fire", "lava", "explos", "bomb", "meteor", "beam", "laser", "field", "domain", "zone",
-                         "aoe", "hitbox", "spin", "geyser", "pillar", "wave" }
+                         "aoe", "hitbox", "spin", "geyser", "pillar" }
   local HARMLESS_WORDS = { "crater", "rock", "debris", "rubble", "dust", "smoke", "crack", "shock", "trail",
                            "afterimage", "impact", "ground", "chunk", "shard", "spark", "footstep", "ring" }
   local function effectWord(name)
@@ -4627,7 +4701,7 @@ local function main()
   local wsBaseline, wsNew, wsScanAt = nil, {}, -10
   local function newWorkspaceKids(t)
     if not wsBaseline then
-      wsBaseline = setmetatable({}, { __mode = "k" })
+      wsBaseline = {}       -- (a plain table: a weak one would forget the map and report it as new)
       pcall(function()
         for _, c in ipairs(workspace:GetChildren()) do wsBaseline[c] = true end
       end)
@@ -4671,13 +4745,19 @@ local function main()
     return part, pos, size
   end
 
-  local effectSeen = setmetatable({}, { __mode = "k" })   -- obj -> first / last sighting
+  local effectSeen, effectSweepAt = {}, -10   -- obj -> first / last sighting (swept when unseen for 5 s)
   local function scanProjectiles(myPos, myChar)
     local t = now()
     if t - projScanAt >= 0.1 then
       projScanAt = t
       projParts, hazParts = {}, {}
       local seen = {}
+      if t - effectSweepAt > 2 then
+        effectSweepAt = t
+        for obj, e in pairs(effectSeen) do
+          if t - (e.lastT or e.t0) > 5 then effectSeen[obj] = nil end
+        end
+      end
       local function nearestEnemyDist(pos)
         local best = 1e9
         for model in pairs(State.tracks) do
@@ -4715,10 +4795,16 @@ local function main()
         if not e then
           e = { t0 = t, pos = pos, look = look, vel = Vector3.new(0, 0, 0), live = false, mine = false }
           effectSeen[obj] = e
-          -- ours: it appeared right after one of our own moves, nearer to us than to anyone else
-          if t - (State.lastSkillT or -10) < 1.2 and t - (State.lastSkillT or -10) > -0.05
-             and dist < 30 and dist <= nearestEnemyDist(pos) then
-            e.mine = true
+          -- ours: it appeared right after one of our own moves, nearer to us
+          -- than to anyone else, or on top of our target (where our moves land)
+          local since = t - (State.lastSkillT or -10)
+          if since < 0.9 and since > -0.05 and dist < 30 then
+            local onTarget = false
+            pcall(function()
+              local tr = State.targetModel and State.targetModel:FindFirstChild("HumanoidRootPart")
+              onTarget = tr ~= nil and (tr.Position - pos).Magnitude < 10
+            end)
+            if dist <= nearestEnemyDist(pos) or onTarget then e.mine = true end
           end
         else
           local dtm = t - (e.lastT or e.t0)
@@ -4747,8 +4833,10 @@ local function main()
           end)
           is = wide >= 5 and size.Y >= 2 and (size.Y >= 6 or e.live or emits)
         end
-        if is and #hazParts < 12 then
-          hazParts[#hazParts + 1] = { obj = obj, part = part, e = e, radius = math.min(math.max(wide * 0.5, 2.5), 14) }
+        -- (it has to last: a hit spark or a shockwave is gone before it matters)
+        if is and t - e.t0 >= 0.35 and #hazParts < 12 then
+          hazParts[#hazParts + 1] = { obj = obj, part = part, e = e, radius = math.min(math.max(wide * 0.5, 2.5), 14),
+                                      height = size.Y }
         end
       end
       local folder = workspace:FindFirstChild("Thrown")
@@ -4797,7 +4885,7 @@ local function main()
       end)
       if ok and pos and h.obj.Parent ~= nil and finite(pos.X) and finite(pos.Z) and (pos - myPos).Magnitude < 60 then
         hz[#hz + 1] = { pos = { x = pos.X, y = pos.Y, z = pos.Z }, radius = h.radius, name = h.obj.Name,
-                        vel = { x = h.e.vel.X, z = h.e.vel.Z }, mine = h.e.mine or nil }
+                        height = h.height, vel = { x = h.e.vel.X, z = h.e.vel.Z }, mine = h.e.mine or nil }
       end
     end
     State.hazards = hz
@@ -5055,11 +5143,19 @@ local function main()
   local function othersSnapshot(myChar, myRoot, t)
     local out, byId = {}, {}
     local maxD = brain.cfg.detectRadius * 1.2
+    local farModel, farDist, farPlayer = nil, 1e9, nil
     for _, model in ipairs(gatherCharacters()) do
       if model ~= myChar then
         local hum = model:FindFirstChildOfClass("Humanoid")
         local root = model:FindFirstChild("HumanoidRootPart")
         local p = root and root.Position
+        if hum and root and finite(p.X) and finite(p.Y) and finite(p.Z)
+           and (p - myRoot.Position).Magnitude > maxD and hum.Health > 0 then
+          -- too far to read, not too far to walk to: remember the nearest one we may fight
+          local pl = Players:GetPlayerFromCharacter(model)
+          local dd = (p - myRoot.Position).Magnitude
+          if dd < farDist and not isFriend(pl) and isTargetable(pl) then farModel, farDist, farPlayer = model, dd, pl end
+        end
         if hum and root and finite(p.X) and finite(p.Y) and finite(p.Z)
            and (p - myRoot.Position).Magnitude <= maxD then
           local player = Players:GetPlayerFromCharacter(model)
@@ -5126,6 +5222,20 @@ local function main()
           out[#out + 1] = o
           byId[o.id] = model
         end
+      end
+    end
+    if farModel then
+      local root = farModel:FindFirstChild("HumanoidRootPart")
+      local hum = farModel:FindFirstChildOfClass("Humanoid")
+      if root and hum then
+        local p = root.Position
+        out[#out + 1] = {
+          id = idFor(farModel), name = farPlayer and farPlayer.Name or farModel.Name,
+          class = farPlayer and ("player:" .. farPlayer.Name) or farModel.Name, isPlayer = farPlayer ~= nil,
+          friendly = false, targetable = true,
+          pos = { x = p.X, y = p.Y, z = p.Z }, vel = { x = 0, y = 0, z = 0 }, look = { x = 0, z = 1 },
+          hp = hum.Health, maxHp = math.max(hum.MaxHealth, 1), dead = false,
+        }
       end
     end
     return out, byId
@@ -5239,6 +5349,7 @@ local function main()
     Input.down(key)
     hum:Move(Vector3.new(wx, 0, wz), false)
     task.delay(0.03, function()
+      if not State.enabled then return end       -- switched off in the meantime: send nothing
       Input.tap(K.Dash, 0.06)
       task.delay(0.12, function()
         if not heldBefore and Settings.MovementMethod ~= "WASD Keys" then Input.up(key) end
@@ -5534,9 +5645,21 @@ local function main()
     applyFacing(it, hum, root)
   end
 
-  local function setEnabled(on, message)
+  local function setEnabled(on, message, force)
     on = on and true or false
     if on == State.enabled then return end
+    -- one change at a time: a tap that fires twice, or anything else flipping
+    -- it back within a fifth of a second, is dropped (and counted)
+    local clock = os.clock()
+    if not force and clock - (State.enabledChangedAt or -10) < 0.2 then
+      State.flapsDropped = (State.flapsDropped or 0) + 1
+      if UI.enabledToggle then task.delay(0, function() pcall(function() UI.enabledToggle:Set(State.enabled) end) end) end
+      return
+    end
+    State.enabledChangedAt = clock
+    State.toggleLog = State.toggleLog or {}
+    table.insert(State.toggleLog, string.format("%s %s @%.0fs", on and "ON" or "OFF", tostring(message or (on and "switched on" or "switched off")), now()))
+    if #State.toggleLog > 8 then table.remove(State.toggleLog, 1) end
     State.enabled = on
     local _, hum = getChar()
     if on then
@@ -5548,7 +5671,10 @@ local function main()
       end
       notify("Undying Hero AI", "AI ON  (" .. Settings.TargetMode .. ")")
       -- on a phone the menu covers the middle of the screen, where it punches
-      if IS_TOUCH then hideMenuForPunches("AI ON. Menu hidden so punches don't land on it: MENU button brings it back.") end
+      State.menuAutoHidden = false
+      if IS_TOUCH and hideMenuForPunches("AI ON. Menu hidden so punches don't land on it: MENU button brings it back.") then
+        State.menuAutoHidden = true
+      end
     else
       State.offWhy = string.format("%s (at %.0f s)", tostring(message or "switched off"), now())
       Input.releaseAll()
@@ -5830,6 +5956,39 @@ local function main()
     keyGate[name] = t
     fn()
   end
+  -- The menu's key binds listen to every key press, the AI's own included.
+  -- If a bind ever ends up on a key the AI uses (the menu lets you re-bind by
+  -- tapping the row and pressing a key, and the AI's next press would be
+  -- taken as that key), the AI would switch itself off every time it blocks
+  -- or dashes. So: a hotkey press that the AI made itself never counts, the
+  -- AI's keys can't be chosen as hotkeys, and binds can't be changed on a
+  -- phone (no keyboard there to choose one with).
+  local function aiKeys()
+    local K = Settings.Keys
+    local list = { K.Forward, K.Back, K.Left, K.Right, K.Jump, K.Dash, K.Block, K.Ult }
+    for _, k in ipairs(K.Skills or {}) do list[#list + 1] = k end
+    local out = {}
+    for _, k in ipairs(list) do
+      if type(k) == "string" and k ~= "" then out[#out + 1] = k end
+    end
+    return out
+  end
+  local function isAiKey(name)
+    for _, k in ipairs(aiKeys()) do if k == name then return true end end
+    return false
+  end
+  local function aiPressed(name)
+    if type(name) ~= "string" then return false end
+    if isAiKey(name) then return true end
+    local sent = Input.sentAt[name]
+    return Input.held[name] == true or (sent ~= nil and os.clock() - sent < 1.0)
+  end
+  local function hotkey(name, fn)
+    return function(key)
+      if aiPressed(key) then return end
+      gated(name, fn)
+    end
+  end
   local function toggleAI() gated("ai", function() setEnabled(not State.enabled, State.enabled and "AI OFF: AI key" or nil) end) end
   local function toggleFight() gated("fight", function() setFightMode(not brain.cfg.fightMode) end) end
   local function toggleTrap() gated("trap", function() setPunchTrap(not brain.cfg.punchTrap) end) end
@@ -5903,6 +6062,7 @@ local function main()
       "VirtualInputManager: " .. tostring(VIM ~= nil) .. "   controls module: " .. tostring(Controls and true or false),
       "AI on: " .. tostring(State.enabled) .. "   runtime errors: " .. State.errors .. "   last: " .. tostring(State.lastError),
       "last switched off by: " .. tostring(State.offWhy or "-"),
+      "on/off history: " .. table.concat(State.toggleLog or {}, " | ") .. "   rapid flips dropped: " .. tostring(State.flapsDropped or 0),
       "start-up: " .. table.concat(Boot.log, " > "),
     }, "\n")
   end
@@ -6090,7 +6250,8 @@ local function main()
         setEnabled(v, (not v) and "AI OFF: switched off in the menu" or nil)
       end })
     UI.keys.toggle = Main:Keybind({ Title = "AI on/off key", Desc = "Press to switch the AI on or off", Value = Settings.ToggleKey,
-      Callback = function() toggleAI() end })
+      Blacklist = aiKeys(), CanChange = not IS_TOUCH,
+      Callback = hotkey("ai", function() setEnabled(not State.enabled, State.enabled and "AI OFF: AI key" or nil) end) })
     UI.charPick = Main:Dropdown({ Title = "Character", Desc = "Which TSB character you're playing. Auto-detect reads your moves from the game",
       Values = charChoices(), Value = AUTO_CHAR,
       Callback = function(v)
@@ -6108,7 +6269,8 @@ local function main()
         setFightMode(v)
       end })
     UI.keys.fight = Main:Keybind({ Title = "Fight mode key", Desc = "Press to switch fight mode", Value = Settings.FightKey,
-      Callback = function() toggleFight() end })
+      Blacklist = aiKeys(), CanChange = not IS_TOUCH,
+      Callback = hotkey("fight", function() setFightMode(not brain.cfg.fightMode) end) })
     UI.trapToggle = Main:Toggle({ Title = "PUNCH TRAP mode", Desc = "Stays glued to them: 3 M1s, downslam, forward dash into their wake-up, repeat. They stay stunned",
       Value = brain.cfg.punchTrap, Callback = function(v)
         v = v and true or false
@@ -6124,7 +6286,8 @@ local function main()
         if v ~= (Settings.Humanize == true) and not selfClicked() then setHumanize(v) end
       end })
     UI.keys.trap = Main:Keybind({ Title = "Punch trap key", Desc = "Press to switch punch trap mode", Value = Settings.TrapKey,
-      Callback = function() toggleTrap() end })
+      Blacklist = aiKeys(), CanChange = not IS_TOUCH,
+      Callback = hotkey("trap", function() setPunchTrap(not brain.cfg.punchTrap) end) })
     UI.lockDropdown = Main:Dropdown({ Title = "Lock onto player", Desc = "Pick a player: it fights only them until you unlock (it still blocks and dodges everyone else)",
       Values = playerNames(), AllowNone = true,
       Callback = function(v)
@@ -6138,7 +6301,8 @@ local function main()
     Main:Button({ Title = "Refresh the player list",
       Callback = function() pcall(function() UI.lockDropdown:Refresh(playerNames()) end) end })
     UI.keys.lock = Main:Keybind({ Title = "Lock key", Desc = "Lock onto your current target (or the nearest player); press again to unlock", Value = Settings.LockKey,
-      Callback = function() toggleLock() end })
+      Blacklist = aiKeys(), CanChange = not IS_TOUCH,
+      Callback = hotkey("lock", toggleLock) })
     UI.targetMode = Main:Dropdown({ Title = "Target Mode", Values = TARGET_MODES, Value = Settings.TargetMode,
       Callback = function(v)
         if type(v) == "table" then v = v[1] or v.Title end
@@ -6279,7 +6443,8 @@ local function main()
     Friends:Button({ Title = "Friend my current target", Desc = "Whoever the AI is locked onto right now",
       Callback = friendCurrentTarget })
     UI.keys.friend = Friends:Keybind({ Title = "Friend-target key", Desc = "Press to friend whoever the AI is locked onto",
-      Value = Settings.FriendKey, Callback = function() friendKeyPressed() end })
+      Value = Settings.FriendKey, Blacklist = aiKeys(), CanChange = not IS_TOUCH,
+      Callback = hotkey("friend", friendCurrentTarget) })
     Friends:Toggle({ Title = "My Roblox friends count as friends", Desc = "Checks each player against your Roblox friends list",
       Value = Settings.RobloxFriendsAreFriends, Callback = function(v) Settings.RobloxFriendsAreFriends = v and true or false end })
     Friends:Button({ Title = "Clear all friends", Callback = function()
@@ -6435,7 +6600,10 @@ local function main()
       TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top }, body)
 
     local function statusLine()
-      if not State.enabled then return "Off. Tap AI to start." end
+      if not State.enabled then
+        if State.offWhy then return "Off: " .. tostring(State.offWhy) end
+        return "Off. Tap AI to start."
+      end
       local it = State.intent
       local tgt = State.targetModel and State.targetModel.Name or "no target"
       local s = tostring(it and it.state or "starting") .. "  |  " .. tgt
@@ -6484,8 +6652,11 @@ local function main()
     local function on(key, fn)
       local b = P.buttons[key]
       if not b then return end
+      local lastPress = -10
       local handler = function()
         if selfClickedOn(b) then return end      -- our own punch landed on this button
+        if os.clock() - lastPress < 0.12 then return end    -- one tap, one press
+        lastPress = os.clock()
         local ok, err = pcall(fn)
         if not ok then warn("[UndyingHeroAI] button " .. key .. ": " .. tostring(err)) end
         P.refresh()
@@ -6528,7 +6699,8 @@ local function main()
       local i = 0
       for k, n in ipairs(names) do if n == Settings.FriendPick then i = k end end
       Settings.FriendPick = names[i % #names + 1]
-      Settings.SelectedPlayer = Settings.FriendPick   -- also used by the "Selected Player" target mode
+      -- also used by the "Selected Player" target mode, but never moves a lock that is on
+      if not lockedName() then Settings.SelectedPlayer = Settings.FriendPick end
     end)
     on("AddFriend", function()
       if Settings.FriendPick then setFriend(Settings.FriendPick, true)
@@ -6623,7 +6795,7 @@ local function main()
   local function keyFor(which, default)
     local v = nil
     pcall(function() v = UI.keys[which] and UI.keys[which].Value end)
-    if type(v) == "string" and v ~= "" then return v end
+    if type(v) == "string" and v ~= "" and not isAiKey(v) then return v end
     return default
   end
   track(UserInputService.InputBegan:Connect(function(input, processed)
@@ -6638,7 +6810,7 @@ local function main()
       if name == keyFor("toggle", Settings.ToggleKey) then toggleAI()
       elseif name == keyFor("fight", Settings.FightKey) then toggleFight()
       elseif name == keyFor("trap", Settings.TrapKey) then toggleTrap()
-      elseif name == keyFor("lock", Settings.LockKey) then toggleLock()
+      elseif name == keyFor("lock", Settings.LockKey) then gated("lock", toggleLock)
       elseif name == keyFor("friend", Settings.FriendKey) then friendKeyPressed()
       elseif name == "RightShift" and not Window and Panel then Panel.setVisible(not Panel.visible)
       elseif State.enabled and Settings.TakeOverOnMove and not IS_TOUCH then
@@ -6748,7 +6920,8 @@ local function main()
   genv.UndyingHeroAI = {
     Brain = Brain, brain = brain, Settings = Settings, State = State, AnimDB = AnimDB, Input = Input,
     Panel = Panel, Boot = Boot, Window = Window,
-    SetEnabled = setEnabled, SetFightMode = setFightMode, SetFriend = setFriend, Destroy = destroy,
+    SetEnabled = function(on, message) setEnabled(on, message, true) end,
+    SetFightMode = setFightMode, SetFriend = setFriend, Destroy = destroy,
     Diagnostics = diagnosticsText,
   }
 

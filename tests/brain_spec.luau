@@ -1137,5 +1137,76 @@ do
     r.debug and (tostring(r.debug.around) .. "/" .. tostring(r.debug.behind)))
 end
 
+
+-- 40. found by the code review of 2.3
+do
+  local function guess(id, x, y, z, t0, extra)
+    local e = { action = "m1", attacking = true, attackKind = "melee", attackRange = 6,
+                actionT = t0, actionSure = false, look = { x = 0, z = 1 } }
+    if extra then for k, val in pairs(extra) do e[k] = val end end
+    local o = foe(id, x, z, e)
+    o.pos = v(x, y, z)
+    return o
+  end
+  -- an effect far overhead is not something we're standing in
+  local b = Brain.new({ seed = 1001, reactChance = 1, reactionTime = 0, useSkills = false })
+  local it = b:update(snap(0, me(), { foe(1, 0, -4) }, { hazards = { { pos = v(0, 43, 0), radius = 6, height = 10, name = "Tornado" } } }), 0.05)
+  check("an effect 40 studs overhead: fights on", it.state ~= "EVADE" and it.m1 == true, it.state)
+  -- an effect that stays on us wherever we go: stop running after a moment and fight
+  local b2 = Brain.new({ seed = 1002, reactChance = 1, reactionTime = 0, useSkills = false, autoDash = false })
+  local pos, evades, m1s = v(0, 3, 0), 0, 0
+  for i = 0, 120 do
+    local r = b2:update(snap(i * 0.05, me({ pos = pos }), { foe(1, pos.x, pos.z - 3) },
+      { hazards = { { pos = v(pos.x, 3, pos.z), radius = 5, height = 8, name = "Aura" } } }), 0.05)
+    if r.state == "EVADE" then evades = evades + 1 end
+    if r.m1 then m1s = m1s + 1 end
+    pos = v(pos.x + r.move.x * 0.8, 3, pos.z + r.move.z * 0.8)
+  end
+  check("an effect that follows us: gives up running", evades <= 40, evades)
+  check("an effect that follows us: goes back to punching", m1s >= 5, m1s)
+
+  -- the target knocked 12 studs away for a long time, an idle player standing next to us: no switch
+  local b3 = Brain.new({ seed = 1003, reactChance = 1, reactionTime = 0, useSkills = false, autoDash = false })
+  local switched = false
+  for i = 0, 200 do
+    local fs = { foe(1, 0, -12, { ragdolled = true }), foe(2, 5, 0, { look = { x = 1, z = 0 } }) }
+    if i <= 5 then fs = { foe(1, 0, -4), foe(2, 20, 0, { look = { x = 1, z = 0 } }) } end   -- the fight starts with foe 1
+    local r = b3:update(snap(i * 0.05, me(), fs), 0.05)
+    if i > 2 and r.targetId ~= 1 then switched = i * 0.05; break end
+  end
+  check("stays on a knocked-away target past the hold time", switched == false, switched)
+
+  -- an enemy standing 3 studs higher (stairs) stringing M1s: that's a string to guard, not a downslam
+  local b4 = Brain.new({ seed = 1004, reactChance = 1, reactionTime = 0, useSkills = false, autoCounter = false, autoDash = false })
+  local blocks, slams = 0, 0
+  for i = 0, 20 do
+    local t = i * 0.05
+    local n = math.floor(t / 0.35)
+    local r = b4:update(snap(t, me(), { guess(1, 0, 6, -4, n * 0.35) }), 0.05)
+    if r.block then blocks = blocks + 1 end
+    if string.find(r.reason, "downslam", 1, true) then slams = slams + 1 end
+  end
+  check("enemy on higher ground: guarded as a string", blocks >= 10, blocks)
+  check("enemy on higher ground: not read as a downslam", slams == 0, slams)
+
+  -- a real downslam from point-blank, their air swing showing as an attack: still read as a slam
+  local b5 = Brain.new({ seed = 1005, reactChance = 1, reactionTime = 0, useSkills = false, autoCounter = false })
+  b5:update(snap(0.05, me(), { guess(1, 0, 3, -2.2, 0) }), 0.05)
+  local up = guess(1, 0, 6, -2.2, 0.4)
+  up.vel = v(0, 30, 0)
+  local r5 = b5:update(snap(0.45, me(), { up }), 0.05)
+  check("point-blank downslam: read as a slam, not guarded", r5.block ~= true and (b5.stats.slamsRead or 0) >= 1,
+    r5.state .. " " .. r5.reason)
+
+  -- a slow reaction time doesn't lock the counter away
+  local b6 = Brain.new({ seed = 1006, kit = "HeroHunter", reactChance = 1, reactionTime = 0.3 })
+  local thrown = false
+  for i = 0, 8 do
+    local r = b6:update(snap(i * 0.05, me(), { guess(1, 0, 3, -4, 0) }), 0.05)
+    if r.state == "COUNTER" then thrown = true end
+  end
+  check("counter still thrown with a 300 ms reaction time", thrown)
+end
+
 print(string.format("brain spec: %d passed, %d failed", passed, failed))
 if failed > 0 then error("brain spec failed") end
