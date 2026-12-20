@@ -155,6 +155,13 @@ TSB's client turns every press into a message on the character's `Communicate` r
 
 **Seeing their punches.** A punch is read from its animation id when known, and also from the `M1ing` marker the game puts on a punching character, so punches are seen for characters whose ids aren't in the table. The label over the AI's head says what it reads from its target: `sees: punch 2`, `sees: counter stance`, `sees: blocking`.
 
+**Punches that stopped going through mid-session (fixed in 2.6.1).** The fallbacks above had a flaw. While the AI was being comboed, its presses started no animation (it was held and losing health), and after a few of those the script concluded the punch message wasn't working and switched to screen clicks, which don't work on every device. From then on it walked around its target and never punched. Running version 2.6.0 against the new test shows exactly that switch. Now a press made while it is being hit doesn't count, and a method that has landed punches before is never switched away from. The same rule applies to moves and dashes.
+
+Two more things from 2.5.1 and 2.6.0 that made it hover and hop are also fixed:
+
+- The game's `M1ing` marker was read as a punch for as long as it stayed on the enemy. If the marker lingers, that looked like endless punching and kept the AI off them. It is now read once, when it appears.
+- A jumping enemy could be read as a downslam, and the AI hopped when walking out of an unblockable move. A downslam read now needs at least two punches just before, and it no longer hops.
+
 Every dash is checked: the game marks a dashing character, and a dash is much faster than a run. The **Debug** tab has the three method menus, and **Copy diagnostics** shows which route is in use and how many messages went out.
 
 The message formats come from the decompiled client and from public bots that use them. They are not verified by me in the live game, and a game update can change them; the fallbacks are there for that.
@@ -330,11 +337,11 @@ Latest results, at 90 ms simulated ping:
 
 | Check | Result |
 |---|---|
-| Brain spec (Luau) | 494 passed, 0 failed |
+| Brain spec (Luau) | 498 passed, 0 failed |
 | Roblox run: normal start on PC | 143 passed, 0 failed |
 | Roblox run: phone, no WindUI, controls fighting back | 48 passed, 0 failed |
 | Roblox run: start-up breaks halfway | 13 passed, 0 failed |
-| Real-game fight scenarios (9) | 59 passed, 0 failed |
+| Real-game fight scenarios (9) | 61 passed, 0 failed |
 | Normal gauntlet, 12 seeds (the test requires all wins) | 12 of 12 won |
 | Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 11 of 12 won |
 | Brutal gauntlet (two bots attack at once, tougher bots) | 0 of 12 won |

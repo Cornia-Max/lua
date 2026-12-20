@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   UNDYING HERO AI  ::  an AI that plays The Strongest Battlegrounds
-  Version 2.6.0-exp   (single-file build)
+  Version 2.6.1-exp   (single-file build)
 ================================================================================
 
   WHAT THIS IS
@@ -150,6 +150,10 @@
     dash message plus a push. Jumping sets the humanoid's Jump directly.
     If punches sent as messages start no punch animation, the M1 watchdog
     falls back to clicks and taps; moves fall back to the keys the same way.
+    A method that has worked is never switched away from (2.6.1): up to
+    2.6.0, being comboed (presses that start nothing while it is held and
+    losing health) made the watchdog switch from the working punch message
+    to screen clicks, and from then on its punches went nowhere.
     Debug tab: M1 method, Block / moves / awakening, Dash method. Copy
     diagnostics shows which route is in use and how many messages went out.
 
@@ -285,7 +289,7 @@ local Brain = (function()
 --@@BRAIN_BEGIN
 local Brain = {}
 Brain.__index = Brain
-Brain.VERSION = "2.6.0-exp"
+Brain.VERSION = "2.6.1-exp"
 
 local sqrt, abs, floor, exp, log = math.sqrt, math.abs, math.floor, math.exp, math.log
 local cos, sin = math.cos, math.sin
@@ -1772,11 +1776,15 @@ function Brain:_threat(foes, projectiles, me, now)
       local vy = 0
       if o.vel and fin(o.vel.y) then vy = o.vel.y end
       local sw = o._m and o._m.swing
-      local stringing = sw ~= nil and sw.what == "swing" and now - sw.inst < 0.9
+      -- a downslam comes after punches: with swing timing from the host it
+      -- needs at least two of them just before; a host without it goes by
+      -- our guard being up
+      local stringing = sw ~= nil and sw.what == "swing" and sw.n >= 2 and now - sw.inst < 0.9
+      local noTiming = sw == nil and o.actionT == nil
       -- in the air (going up or coming down), not merely standing higher up
       -- on stairs or a crater rim
       local moving = abs(vy) > 6 or abs((o._m and o._m.dy) or 0) > 0.05
-      if (vy > 14 or (up > 2.5 and moving)) and (stringing or self.blocking) then
+      if (vy > 14 or (up > 2.5 and moving)) and (stringing or (noTiming and self.blocking)) then
         slamming = true
         if self:_noticed("s" .. tostring(o.id), now) then
           -- (scored above anything their own swing would score: a guard doesn't stop this)
@@ -2532,7 +2540,6 @@ function Brain:_defend(it, me, foes, threat, free, now, lat)
       return true
     end
     it._flee = threat.src
-    if free and (threat.d or 99) < 7 then it.jump = true end
     self:_setState(it, "EVADE", what .. " can't be blocked: getting out of reach")
     return true
   end
@@ -5615,12 +5622,17 @@ local function main()
           -- the animation isn't one we know (a new character, changed ids),
           -- that marker is the punch: read as one swing per M1 interval for
           -- as long as it stays, so the guard holds through the whole string.
+          -- (Only for the moment it appears. How long the game leaves the
+          -- marker on isn't known; read for as long as it stays, a marker that
+          -- lingers looked like endless punching and kept the AI off them.)
           local punching, punchAt = marker(model, "M1ing")
-          if punching and not (acting and info.sure and ATTACK_RT[info.action]) then
-            local n = math.floor(math.max(t - punchAt, 0) / 0.34)
+          if punching and t - punchAt < 0.4 and not acting then
             o.action, o.attacking, o.attackKind, o.attackRange = "m1", true, "melee", 6
-            o.actionT, o.actionSure = punchAt + n * 0.34, true
-            State.markerPunches = (State.markerPunches or 0) + 1
+            o.actionT, o.actionSure = punchAt, true
+            if info.markerAt ~= punchAt then
+              info.markerAt = punchAt
+              State.markerPunches = (State.markerPunches or 0) + 1
+            end
           end
           local aw, full, bar = awakeState(model, player, t, not friendly)
           o.awakened, o.ultFull, o.ult = aw, full, bar
@@ -5859,9 +5871,16 @@ local function main()
       -- us afterwards: that route isn't working here, go back to the keys)
       local mp = State.moveProbe
       if mp.at then
-        if mp.seen then mp.n = 0 else mp.n = mp.n + 1 end
+        if mp.seen then
+          mp.n = 0
+          mp.okTotal = (mp.okTotal or 0) + 1
+        else
+          mp.n = mp.n + 1
+        end
         mp.at, mp.seen = nil, false
-        if mp.n >= 3 and not State.moveViaKeys then
+        -- (move messages that have worked before are kept: a move that didn't
+        -- start then was on cooldown or we were hit)
+        if mp.n >= 4 and not State.moveViaKeys and (mp.okTotal or 0) < 2 then
           State.moveViaKeys = true
           notify("Moves weren't starting", "Move messages aren't working here: using the move keys instead")
         end
@@ -5921,18 +5940,32 @@ local function main()
       -- the game marks a punching character with an "M1ing" child
       local okM, since = pcall(function() return select(2, marker(char, "M1ing")) end)
       if okM and type(since) == "number" and since > shot then shot = since end
+      -- A press made while we're being hit, held or knocked down starts no
+      -- animation whatever the method: it says nothing about the method.
+      local hpNow = hum.Health
+      if State.hpSeen and hpNow < State.hpSeen - 0.01 then State.hurtAt = t end
+      State.hpSeen = hpNow
+      local helpless = (t - (State.hurtAt or -10)) < 1.5 or State.selfRagdolled == true
+      pcall(function()
+        if char:FindFirstChild("Ragdoll") or char:FindFirstChild("Freeze") or char:FindFirstChild("Slowed") then helpless = true end
+      end)
+      p.ok = p.ok or {}
+      local method = Settings.M1Method
       if t - prev > 2.5 then
         p.n = 0
       elseif shot >= prev - 0.02 and shot <= prev + 0.5 then
         p.n = 0
-      else
+        p.ok[method] = (p.ok[method] or 0) + 1
+      elseif not helpless then
         p.n = p.n + 1
       end
       p.since = t
       State.lastActionT = t
       State.lastActionKind = "m1"
       State.lastClickT = t
-      if Settings.M1AutoFix and p.n >= 6 and p.tries < 3 then
+      -- a method that has landed punches before is never switched away from:
+      -- a dry spell then has another cause (out of reach, stunned, on cooldown)
+      if Settings.M1AutoFix and p.n >= 8 and p.tries < 3 and (p.ok[method] or 0) < 3 then
         -- one input at a time first: "Both" can land as two punches
         local nextMethod = { ["Game message"] = "Mouse click", ["Mouse click"] = "Touch tap", ["Touch tap"] = "Both",
                              ["Both"] = "Game message" }
@@ -6190,7 +6223,9 @@ local function main()
       State.dashTry = nil
       if Settings.DashMethod == "Keys" then
         State.dashFails = (State.dashFails or 0) + 1
-        if State.dashFails >= 2 and Remote.get() then
+        -- (a dash asked for while stunned or on the game's cooldown doesn't
+        -- happen either: once a keyed dash has been seen, the keys work)
+        if State.dashFails >= 3 and (State.dashesSeen or 0) == 0 and Remote.get() then
           Settings.DashMethod = "Message"
           State.dashFails = 0
           notify("Dash wasn't happening", "Simulated keys aren't reaching the game: dashes now go as game messages")

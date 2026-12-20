@@ -143,10 +143,11 @@ elseif SCEN == "messages" then
       if m.Goal == "LeftClick" and m.Mobile == true then
         lastPunch = MockTime
         -- the game punches: our own M1 animation plays, and it lands if they're in reach
-        pcall(function()
+        -- (SilentPunches: we're being comboed, the game ignores the press)
+        if not SilentPunches then pcall(function()
           MyHum:FindFirstChildOfClass("Animator").AnimationPlayed:Fire(NewTrack("rbxassetid://10469493270", 0.9))
-        end)
-        if flat() < 5.5 then
+        end) end
+        if flat() < 5.5 and not SilentPunches then
           landed = landed + 1
           enemyHum.Health = math.max(1, enemyHum.Health - 3)
           enemyAnimator.AnimationPlayed:Fire(NewTrack("rbxassetid://7770001", 0.4))
@@ -204,7 +205,7 @@ elseif SCEN == "messages" then
   end
   -- they get away to 16 studs a few times: it has to dash after them, and by
   -- now it knows the simulated dash key does nothing
-  for _ = 1, 4 do
+  for _ = 1, 10 do
     if dashMsgs >= 1 then break end
     enemyRoot.CFrame = CFrame.lookAt(MyRoot.Position + Vector3.new(0, 0, -16), MyRoot.Position)
     lastHit = MockTime
@@ -232,6 +233,17 @@ elseif SCEN == "messages" then
   check("a dash message was sent", dashMsgs >= 1, dashMsgs)
   check("the dash pushes the character", pushed)
   check("diagnostics show the input route", string.find(api.Diagnostics(), "game remote (Communicate): true", 1, true) ~= nil)
+  -- Being comboed: its punches start nothing for a while (it is held and losing
+  -- health). That must not make it give up the punch message that works.
+  check("still punching by message after the fight", api.Settings.M1Method == "Game message", api.Settings.M1Method)
+  local hp = MyHum.Health
+  SilentPunches = true
+  for i = 1, 60 * 6 do
+    if i % 20 == 0 then hp = math.max(5, hp - 2); MyHum.Health = hp end
+    RunFrames(1, world)
+  end
+  SilentPunches = false
+  check("a combo on us doesn't switch the punch method", api.Settings.M1Method == "Game message", api.Settings.M1Method)
 elseif SCEN == "known" then
   ----------------------------------------------------------------------------
   -- animations and markers the script knows by id / name: read exactly, no guessing

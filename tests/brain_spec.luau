@@ -1018,8 +1018,11 @@ do
   local sw = { action = "m1", attacking = true, attackKind = "melee", attackRange = 6, actionT = 0, actionSure = false, look = { x = 0, z = 1 } }
   local g = b4:update(snap(0.05, me(), { foe(1, 0, -4, sw) }), 0.05)
   check("guarding their string", g.block == true, g.state)
+  -- their second punch (a downslam comes after punches, not out of nothing)
+  local sw2 = { action = "m1", attacking = true, attackKind = "melee", attackRange = 6, actionT = 0.35, actionSure = false, look = { x = 0, z = 1 } }
+  b4:update(snap(0.4, me(), { foe(1, 0, -4, sw2) }), 0.05)
   local up = { look = { x = 0, z = 1 }, vel = v(0, 30, 0) }
-  local j = b4:update(snap(0.45, me(), { foe(1, 0, -4, up) }), 0.05)
+  local j = b4:update(snap(0.8, me(), { foe(1, 0, -4, up) }), 0.05)
   check("downslam read: guard dropped", j.block ~= true, j.state .. " " .. j.reason)
   check("downslam read: side dash out", j.dash == "left" or j.dash == "right", tostring(j.dash) .. " " .. j.state)
   check("downslam counted", (b4.stats.slamsRead or 0) >= 1)
@@ -1350,6 +1353,38 @@ do
   local b4 = Brain.new({ seed = 1304, reactChance = 1, reactionTime = 0, autoCounter = false, autoDash = false })
   local r4 = b4:update(snap(0.05, me(), { shove({ attackUnblockable = false, moveName = "Consecutive Punches" }) }), 0.05)
   check("a blockable move is blocked", r4.block == true, r4.state)
+end
+
+
+-- 44. things that made it hover and hop instead of punching
+do
+  -- someone jumping near us who hasn't been punching: not a downslam, keep fighting
+  local b = Brain.new({ seed = 1401, reactChance = 1, reactionTime = 0, useSkills = false, autoDash = false })
+  local evades, m1s = 0, 0
+  for i = 0, 40 do
+    local t = i * 0.05
+    local hop = { look = { x = 0, z = 1 }, vel = v(0, (i % 10 < 5) and 30 or -30, 0) }
+    local f = foe(1, 0, -3, hop)
+    f.pos = v(0, 3 + ((i % 10 < 5) and (i % 10) or (10 - i % 10)), -3)
+    local r = b:update(snap(t, me(), { f }, { guessing = true }), 0.05)
+    if r.state == "EVADE" then evades = evades + 1 end
+    if r.m1 then m1s = m1s + 1 end
+  end
+  check("a hopping enemy is not read as a downslam", evades == 0, evades)
+  check("keeps punching a hopping enemy", m1s >= 4, m1s)
+  -- one swing then a hop: still not a downslam (it takes a string)
+  local b2 = Brain.new({ seed = 1402, reactChance = 1, reactionTime = 0, useSkills = false, autoCounter = false })
+  local one = { action = "m1", attacking = true, attackKind = "melee", attackRange = 6, actionT = 0, actionSure = true, look = { x = 0, z = 1 } }
+  b2:update(snap(0.05, me(), { foe(1, 0, -4, one) }), 0.05)
+  local r2 = b2:update(snap(0.6, me(), { foe(1, 0, -4, { look = { x = 0, z = 1 }, vel = v(0, 30, 0) }) }), 0.05)
+  check("one punch then a hop: no downslam scare", (b2.stats.slamsRead or 0) == 0, r2.state .. " " .. r2.reason)
+  -- leaving an unblockable move on foot: no hop
+  local b3 = Brain.new({ seed = 1403, reactChance = 1, reactionTime = 0, autoCounter = false })
+  b3.ready.side, b3.ready.front = 99, 99
+  local sh = { action = "skill", attacking = true, attackKind = "melee", attackRange = 6, actionT = 0, actionSure = true,
+               attackUnblockable = true, moveName = "Shove", look = { x = 0, z = 1 } }
+  local r3 = b3:update(snap(0.05, me(), { foe(1, 0, -4, sh) }), 0.05)
+  check("walks out of an unblockable move without hopping", r3.jump ~= true and r3.move.z > 0.5, tostring(r3.jump))
 end
 
 print(string.format("brain spec: %d passed, %d failed", passed, failed))
