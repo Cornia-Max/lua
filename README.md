@@ -102,7 +102,9 @@ cd arena && python3 -m http.server 8000  # then open http://localhost:8000
 - **Hotkeys:** `C` camera, `P` pause, `H` HUD, `R` restart, `N` next seed, `[` and `]` speed, `K` or `RightShift` Controls window.
 - **URL options:** `?seed=7919&diff=hard&mode=chaos&latency=150&cam=cine&hud=0`
 
-Every seed replays the same way.
+A seed replays exactly the same way every time in the same engine. A browser run and a Node run of the same seed can drift apart late in a long match. For example, on seed 7919 both runs agree for the first four minutes; then the browser's AI wins at 5:25 instead of 5:02.
+
+Stills from the recorded preview are in `preview/`. The video itself is left out of git because of its size. To film your own footage, press `H` to hide the HUD, or open the page with `?hud=0`, and screen-record.
 
 ## Tests
 

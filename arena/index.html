@@ -106,7 +106,7 @@ button,select,input{font:inherit;color:inherit}
 #result .stats small{color:var(--dim);font-size:12px}
 #result .acts{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
 /* WindUI-style window */
-#win{position:absolute;left:16px;top:244px;width:430px;height:420px;display:flex;flex-direction:column;background:#121318;border:1px solid #2a2c35;border-radius:16px;box-shadow:0 20px 60px rgba(0,0,0,.55);overflow:hidden}
+#win{position:absolute;left:16px;top:244px;width:380px;height:min(420px,calc(100% - 260px));display:flex;flex-direction:column;background:#121318;border:1px solid #2a2c35;border-radius:16px;box-shadow:0 20px 60px rgba(0,0,0,.55);overflow:hidden}
 #win[hidden]{display:none}
 #win header{display:flex;align-items:center;gap:10px;padding:10px 10px 10px 14px;border-bottom:1px solid #22242c;cursor:grab;user-select:none;touch-action:none}
 #win header .ico{width:30px;height:30px;border-radius:8px;background:linear-gradient(135deg,#ff3b4e,#8a0f1f);display:grid;place-items:center;font-weight:800;font-size:13px}
@@ -133,16 +133,18 @@ button,select,input{font:inherit;color:inherit}
 .it .btn{min-height:38px}
 .para{background:#181a21;border:1px solid #23252e;border-left:3px solid var(--red);border-radius:10px;padding:8px 10px;font-size:12.5px;color:#d4d8e0}
 .para b{display:block;color:#fff;font-size:13.5px;font-weight:500}
-@media (max-width:1100px){#brain{display:none}#brain.show{display:block}}
+@media (max-height:800px){#brain .stats{display:none}#brain{top:200px}}
+@media (max-width:1320px){#keys{left:200px;transform:none}}
+@media (max-width:1100px){#brain{display:none}#brain.show{display:block}#keys{bottom:72px}}
 @media (max-width:760px){
   #me{width:calc(100% - 32px);max-width:340px;padding:8px 10px}#me .row{margin-bottom:2px}#reason{min-height:0;font-size:12px}#state b{font-size:18px}
   #wave{top:auto;bottom:168px;min-width:0;width:max-content;max-width:calc(100% - 140px);padding:6px 10px}#wave b{font-size:14px}
   #feed{display:none}#brain{top:auto;bottom:232px;right:16px;left:16px;width:auto}
   #mini{width:96px;height:96px;left:auto;right:16px;bottom:auto;top:178px}
-  #keys{transform:translateX(-50%) scale(.72);transform-origin:50% 100%;bottom:70px}
+  #keys{left:50%;transform:translateX(-50%) scale(.72);transform-origin:50% 100%;bottom:70px}
   #keys .kc.mv{display:none}
   #dock{left:16px;right:16px;max-width:none;justify-content:center;flex-wrap:nowrap;gap:5px}
-  #dock .btn{padding:0 10px;font-size:14px}.wide{display:none}
+  #dock .btn{padding:0 10px;font-size:14px}
   #win{left:0!important;right:0;top:auto!important;bottom:0;width:100%;height:62%;border-radius:16px 16px 0 0}
   #win nav{width:96px}
 }
@@ -196,7 +198,7 @@ button,select,input{font:inherit;color:inherit}
   </div>
   <nav id="dock">
     <button class="btn" id="b-brain">Brain</button>
-    <button class="btn" id="b-cam" aria-label="Camera mode"><span class="wide">Camera: </span><span id="camname">AI lock</span></button>
+    <button class="btn" id="b-cam" aria-label="Camera mode" title="Camera (C)"><span id="camname">AI lock</span></button>
     <button class="btn" id="b-speed">1×</button>
     <button class="btn" id="b-pause">Pause</button>
     <button class="btn pri" id="b-win">Controls</button>
@@ -227,8 +229,9 @@ const kb = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.round(n / 
 async function loadLib(l, i) {
   const row = $('lib' + i), out = row.querySelector('span');
   out.textContent = 'loading';
-  try {
-    const res = await fetch(l.u, { mode: 'cors' });
+  const cross = /^https?:/.test(l.u) && new URL(l.u).origin !== location.origin;
+  if (!cross) try {
+    const res = await fetch(l.u);
     if (res.body && res.body.getReader) {
       const rd = res.body.getReader(); let got = 0;
       for (;;) { const { done, value } = await rd.read(); if (done) break; got += value.length; out.textContent = kb(got) + ' received'; }
@@ -240,7 +243,8 @@ async function loadLib(l, i) {
     s.onload = ok; s.onerror = () => bad(new Error('Could not load ' + l.n));
     document.body.appendChild(s);
   });
-  row.className = 'ok'; out.textContent = 'ready';
+  const pe = performance.getEntriesByName(new URL(l.u, location.href).href)[0];
+  row.className = 'ok'; out.textContent = pe && pe.encodedBodySize ? 'ready · ' + kb(pe.encodedBodySize) : 'ready';
 }
 
 (async () => {
@@ -1239,7 +1243,7 @@ resize();
 newMatch();
 renderTabs();
 setOpt('cam', S.cam); setOpt('speed', S.speed); setOpt('hud', S.hud);
-if (innerWidth < 1100 || REC || Q.get('ui') === '0') $('win').hidden = true;
+if (innerWidth < 1100 || innerHeight < 760 || REC || Q.get('ui') === '0') $('win').hidden = true;
 if (Q.get('ui') === '0') $('dock').style.display = 'none';
 $('boot').classList.add('done');
 setInterval(() => { const st = $('opt-status'); if (st && sim) { const it = sim.agentCtl.last || {}; st.querySelector('span').textContent = `${it.state || 'IDLE'} · ${it.reason || ''}`; } }, 250);
