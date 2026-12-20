@@ -142,11 +142,15 @@ TSB's client turns every press into a message on the character's `Communicate` r
 | Action | What is sent | Fallback |
 |---|---|---|
 | Punch | `LeftClick`, then `LeftClickRelease` | Clicks and taps, if 6 punches start no punch animation |
-| Block | `KeyPress F` / `KeyRelease F`, and the simulated key as well | |
+| Block | `KeyPress F` / `KeyRelease F`, and the simulated key as well. The press is sent again until the game says the character is blocking | |
 | Moves 1-4 | The move's own Tool (`Console Move`) | The move keys, if 3 moves start no animation |
 | Awakening | `KeyPress G` | The key, in a game without the remote |
 | Dash | A simulated `Q` with the direction key held, because the game's own dash code moves the character | A dash message plus a push, after two dashes that didn't happen |
 | Jump | The humanoid's `Jump` | |
+
+**Why it often didn't block (fixed in 2.5.1).** The game throws away a block press that arrives during a punch's end lag or a hit reaction. Its own client re-sends the press every frame until the character is blocking. The script used to send it once, so the guard often never came up and only the counter answered their punches. It now re-sends until the game's `Blocking` attribute is set. **Copy diagnostics** shows how many guards really came up.
+
+**Seeing their punches.** A punch is read from its animation id when known, and also from the `M1ing` marker the game puts on a punching character, so punches are seen for characters whose ids aren't in the table. The label over the AI's head says what it reads from its target: `sees: punch 2`, `sees: counter stance`, `sees: blocking`.
 
 Every dash is checked: the game marks a dashing character, and a dash is much faster than a run. The **Debug** tab has the three method menus, and **Copy diagnostics** shows which route is in use and how many messages went out.
 
@@ -323,11 +327,11 @@ Latest results, at 90 ms simulated ping:
 
 | Check | Result |
 |---|---|
-| Brain spec (Luau) | 481 passed, 0 failed |
+| Brain spec (Luau) | 486 passed, 0 failed |
 | Roblox run: normal start on PC | 143 passed, 0 failed |
 | Roblox run: phone, no WindUI, controls fighting back | 48 passed, 0 failed |
 | Roblox run: start-up breaks halfway | 13 passed, 0 failed |
-| Real-game fight scenarios (9) | 52 passed, 0 failed |
+| Real-game fight scenarios (9) | 56 passed, 0 failed |
 | Normal gauntlet, 12 seeds (the test requires all wins) | 12 of 12 won |
 | Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 11 of 12 won |
 | Brutal gauntlet (two bots attack at once, tougher bots) | 0 of 12 won |

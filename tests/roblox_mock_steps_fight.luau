@@ -131,6 +131,7 @@ elseif SCEN == "messages" then
   end
   local enemyChar, enemyRoot, enemyHum, enemyAnimator = addPlayer("Rival", Vector3.new(0, 3, -30))
   local seen, landed, releases, blocks, blockUps, moves, dashMsgs = 0, 0, 0, 0, 0, 0, 0
+  local lastPunch, thrownAway = -10, 0
   local lastHit = -10
   local function flat()
     local d = enemyRoot.Position - MyRoot.Position
@@ -140,6 +141,7 @@ elseif SCEN == "messages" then
     for i = seen + 1, #msgs do
       local m = msgs[i]
       if m.Goal == "LeftClick" and m.Mobile == true then
+        lastPunch = MockTime
         -- the game punches: our own M1 animation plays, and it lands if they're in reach
         pcall(function()
           MyHum:FindFirstChildOfClass("Animator").AnimationPlayed:Fire(NewTrack("rbxassetid://10469493270", 0.9))
@@ -152,8 +154,17 @@ elseif SCEN == "messages" then
         end
       elseif m.Goal == "LeftClickRelease" then releases = releases + 1
       elseif m.Goal == "KeyPress" and m.Dash ~= nil then dashMsgs = dashMsgs + 1
-      elseif m.Goal == "KeyPress" and m.Key == Enum.KeyCode.F then blocks = blocks + 1
-      elseif m.Goal == "KeyRelease" and m.Key == Enum.KeyCode.F then blockUps = blockUps + 1
+      elseif m.Goal == "KeyPress" and m.Key == Enum.KeyCode.F then
+        blocks = blocks + 1
+        -- like the game: a block press during a punch's end lag is thrown away
+        if MockTime - lastPunch < 0.2 then
+          thrownAway = thrownAway + 1
+        else
+          MyChar:SetAttribute("Blocking", true)
+        end
+      elseif m.Goal == "KeyRelease" and m.Key == Enum.KeyCode.F then
+        blockUps = blockUps + 1
+        MyChar:SetAttribute("Blocking", false)
       elseif m.Goal == "Console Move" and m.Tool ~= nil and toolNames[m.Tool.Name] then
         moves = moves + 1
         -- the game performs the move: its animation plays on us
@@ -211,6 +222,9 @@ elseif SCEN == "messages" then
   check("every punch is released", releases >= landed, releases)
   check("no screen click is used for punching", mouse1 - mouse0 == 0, mouse1 - mouse0)
   check("guards with the block message", blocks >= 1, blocks)
+  check("the guard really comes up (the game says so)", (api.State.blocksConfirmed or 0) >= 1, api.State.blocksConfirmed)
+  check("a block press the game threw away is sent again", thrownAway == 0 or (api.State.blockResends or 0) >= 1,
+    thrownAway .. " thrown away, " .. tostring(api.State.blockResends) .. " re-sent")
   check("lets the guard go again", blockUps >= 1, blockUps)
   check("moves are fired by their tool", moves >= 3, moves)
   check("move messages kept (they start animations)", api.State.moveViaKeys ~= true)
@@ -290,6 +304,21 @@ elseif SCEN == "known" then
   end)
   check("their block known by its id: goes for a guard break", sawGuardRead)
   check("known ids are in the table", api.AnimDB["10469493270"] ~= nil and api.AnimDB["12351854556"].action == "counter")
+  -- a punch with no animation we know, only the game's "M1ing" marker on them
+  RunFrames(150, hold)
+  local fromM = #VIMLog
+  local mm = NewInstance("Folder", "M1ing")
+  enemyChar:Add(mm)
+  local guardUp = false
+  RunFrames(10, function()
+    hold()
+    if api.Input.held["F"] then guardUp = true end      -- (it may already be guarding: then it stays up)
+  end)
+  check("a punch seen only by the M1ing marker: guard or counter goes up", guardUp or keyDown(fromM, "F") or keyDown(fromM, "Four"))
+  local it = api.State.intent
+  check("the label says it sees a punch", it ~= nil and it.debug ~= nil and string.find(tostring(it.debug.sees), "punch", 1, true) ~= nil,
+    it and it.debug and it.debug.sees)
+  mm.Parent = nil
 else
   ----------------------------------------------------------------------------
   local enemyChar, enemyRoot, enemyHum, enemyAnimator = addPlayer("Rival", Vector3.new(0, 3, -30))

@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   UNDYING HERO AI  ::  an AI that plays The Strongest Battlegrounds
-  Version 2.5.0-exp   (single-file build)
+  Version 2.5.1-exp   (single-file build)
 ================================================================================
 
   WHAT THIS IS
@@ -112,6 +112,10 @@
     the markers TSB puts on a character ("Counter", "Ragdoll", "InDash", the
     "Blocking" attribute). The ids come from a decompiled copy of the game's
     tables and public scripts (December 2026) and change with game updates.
+    A punch is also read from the "M1ing" marker the game puts on a
+    punching character, so punches are seen even when the animation is one
+    the table doesn't have. The label over its head says what it reads from
+    its target ("sees: punch 2", "sees: counter stance", "sees: blocking").
     To add more: Debug tab -> Animation Logger, then AnimDB near the top of
     the RUNTIME section.
 
@@ -125,7 +129,12 @@
     "Communicate" remote (read from a decompiled copy of the client; it is
     how the game's own gamepad and phone buttons work). The AI now sends:
       punch      LeftClick / LeftClickRelease
-      block      KeyPress F / KeyRelease F  (and the simulated key as well)
+      block      KeyPress F / KeyRelease F  (and the simulated key as well).
+                 The press is sent again and again until the game says
+                 the character is blocking (2.5.1): the game throws away a
+                 block press that arrives during a punch's end lag, and its
+                 own client re-sends it every frame for that reason. One
+                 press was why it often didn't block.
       moves      the move's own Tool ("Console Move")
       awakening  KeyPress G
     Dashes still use a simulated Q, because the game's own dash code moves
@@ -269,7 +278,7 @@ local Brain = (function()
 --@@BRAIN_BEGIN
 local Brain = {}
 Brain.__index = Brain
-Brain.VERSION = "2.5.0-exp"
+Brain.VERSION = "2.5.1-exp"
 
 local sqrt, abs, floor, exp, log = math.sqrt, math.abs, math.floor, math.exp, math.log
 local cos, sin = math.cos, math.sin
@@ -3844,6 +3853,23 @@ function Brain:_finish(it, me, foes, tgt, snap, now)
   end
   dbg.around, dbg.behind = around, behind
   if tgt then
+    -- what it reads from the target right now
+    local sees = "-"
+    if tgt.countering then sees = "counter stance"
+    elseif tgt.ragdolled then sees = "down"
+    elseif tgt.blocking then sees = "blocking"
+    elseif tgt.stunned then sees = "stunned"
+    elseif tgt.attacking then
+      local sw = tgt._m and tgt._m.swing
+      if tgt.action == "m1" then sees = "punch " .. tostring(sw and sw.n or 1)
+      else sees = tostring(tgt.action or "attack") end
+    elseif tgt._whiffAge then sees = "swing out of reach"
+    elseif tgt.recovering then sees = "recovering"
+    elseif tgt.action == "dash" then sees = "dashing"
+    elseif tgt.awakened then sees = "awakened" end
+    dbg.sees = sees
+  end
+  if tgt then
     dbg.dist = tgt._d
     local pAtk, beat = self:_anticipate(tgt._m)
     dbg.pAtk = pAtk
@@ -5528,6 +5554,17 @@ local function main()
           if dashing and not acting then
             o.action, o.actionT, o.actionSure = "dash", dashAt, true
           end
+          -- The game marks a punching character with an "M1ing" child. When
+          -- the animation isn't one we know (a new character, changed ids),
+          -- that marker is the punch: read as one swing per M1 interval for
+          -- as long as it stays, so the guard holds through the whole string.
+          local punching, punchAt = marker(model, "M1ing")
+          if punching and not (acting and info.sure and ATTACK_RT[info.action]) then
+            local n = math.floor(math.max(t - punchAt, 0) / 0.34)
+            o.action, o.attacking, o.attackKind, o.attackRange = "m1", true, "melee", 6
+            o.actionT, o.actionSure = punchAt + n * 0.34, true
+            State.markerPunches = (State.markerPunches or 0) + 1
+          end
           local aw, full, bar = awakeState(model, player, t, not friendly)
           o.awakened, o.ultFull, o.ult = aw, full, bar
           -- their character (and awakening) from their move tools
@@ -5723,7 +5760,26 @@ local function main()
         Input.down(K.Block)
         State.blockDownT = t
       end
+      -- The game's own client re-sends the block press every frame until the
+      -- character is blocking: a press that arrives during a punch's end lag
+      -- or a hit reaction is thrown away. One press was often not enough.
+      local guarding = false
+      pcall(function() guarding = char:GetAttribute("Blocking") == true end)
+      if guarding then
+        if not State.guardSeen then
+          State.guardSeen = true
+          State.blocksConfirmed = (State.blocksConfirmed or 0) + 1
+        end
+      elseif useMessages() and t - (State.blockMsgAt or -10) >= 0.045 then
+        State.blockMsgAt = t
+        local kc = keyCodeOf(K.Block)
+        if kc then
+          Remote.send({ Goal = "KeyPress", Key = kc })
+          State.blockResends = (State.blockResends or 0) + 1
+        end
+      end
     else
+      State.guardSeen = false
       Input.up(K.Block)
     end
     if it.evasive then
@@ -5962,6 +6018,7 @@ local function main()
     if it then
       local txt = "AI: " .. tostring(it.state) .. "\n" .. tostring(it.reason or "")
       local dbg = it.debug
+      if dbg and dbg.sees and dbg.sees ~= "-" then txt = txt .. "\nsees: " .. tostring(dbg.sees) end
       if dbg and (dbg.around or 0) > 1 then
         txt = txt .. "\n" .. tostring(dbg.around) .. " around"
         if (dbg.behind or 0) > 0 then txt = txt .. ", " .. tostring(dbg.behind) .. " behind" end
@@ -6513,7 +6570,9 @@ local function main()
       "game remote (Communicate): " .. tostring(Remote.get() ~= nil) .. "   M1 method: " .. tostring(Settings.M1Method)
         .. "   dash method: " .. tostring(Settings.DashMethod) .. "   messages sent: " .. tostring(State.msgSent or 0)
         .. " (punches " .. tostring(State.m1Msgs or 0) .. ", moves " .. tostring(State.moveMsgs or 0) .. ")   dashes seen: "
-        .. tostring(State.dashesSeen or 0),
+        .. tostring(State.dashesSeen or 0) .. "   guards up: " .. tostring(State.blocksConfirmed or 0)
+        .. " (press re-sent " .. tostring(State.blockResends or 0) .. " times)   punches read from the M1ing marker: "
+        .. tostring(State.markerPunches or 0),
       "on/off history: " .. table.concat(State.toggleLog or {}, " | ") .. "   rapid flips dropped: " .. tostring(State.flapsDropped or 0),
       "start-up: " .. table.concat(Boot.log, " > "),
     }, "\n")

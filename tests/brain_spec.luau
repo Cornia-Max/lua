@@ -1285,5 +1285,39 @@ do
   check("styles off: generic routes", b6.route ~= nil and b6.route.name ~= "bnb", b6.route and b6.route.name)
 end
 
+
+-- 42. blocking punches: a counter on cooldown is no excuse
+do
+  local function punch(t0, extra)
+    local e = { action = "m1", attacking = true, attackKind = "melee", attackRange = 6,
+                actionT = t0, actionSure = true, look = { x = 0, z = 1 } }
+    if extra then for k, val in pairs(extra) do e[k] = val end end
+    return foe(1, 0, -4, e)
+  end
+  -- counter thrown once; on the next punch it is cooling down: block
+  local b = Brain.new({ seed = 1201, kit = "HeroHunter", reactChance = 1, reactionTime = 0 })
+  local r1 = b:update(snap(0.02, me(), { punch(0) }), 0.05)
+  check("first punch: counter", r1.state == "COUNTER", r1.state)
+  b.lockUntil = 0
+  local r2 = b:update(snap(2.02, me(), { punch(2.0) }), 0.05)
+  check("counter cooling down: the next punch is blocked", r2.block == true, r2.state .. " " .. r2.reason)
+  -- a known 4-punch string: guard up for all of it, then punish
+  local b2 = Brain.new({ seed = 1202, kit = "HeroHunter", reactChance = 1, reactionTime = 0, autoCounter = false, autoDash = false, useSkills = false })
+  local guard, open, punished = 0, 0, false
+  for i = 0, 40 do
+    local t = i * 0.05
+    local n = math.min(math.floor(t / 0.34), 3)
+    local f = punch(n * 0.34)
+    if t > 3 * 0.34 + 0.9 then f = foe(1, 0, -4, { look = { x = 0, z = 1 } }) end     -- the string is over
+    local r = b2:update(snap(t, me(), { f }), 0.05)
+    if t <= 3 * 0.34 + 0.3 then
+      if r.block then guard = guard + 1 else open = open + 1 end
+    elseif r.m1 then punished = true end
+  end
+  check("guard stays up through their whole string", guard >= 24 and open <= 3, guard .. " up / " .. open .. " down")
+  check("punishes when the string is over", punished)
+  check("the label says what it reads", b2:update(snap(9, me(), { punch(9) }), 0.05).debug.sees == "punch 1")
+end
+
 print(string.format("brain spec: %d passed, %d failed", passed, failed))
 if failed > 0 then error("brain spec failed") end
