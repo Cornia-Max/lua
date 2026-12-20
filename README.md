@@ -110,6 +110,37 @@ New combo steps in 2.5: the mini uppercut (the 4th M1 with jump held, which laun
 
 The combos are tested for being valid (every move exists, order is right) and for being played in order. Whether each one is a true combo in the live game depends on ping and timing, and I haven't been able to check that in TSB itself. **Combat → Character styles** switches back to the generic combos.
 
+## The thinking space, simulations and saved training
+
+New in 3.0.
+
+**Simulation 1: the thinking space.** The AI keeps everyone on the field in its head: where they are, which way they face, how fast they move, where it expects them in half a second, what they're doing, and whether it thinks their dash, evasive and counter are up. Press **WATCH IT THINK** on the panel, or switch on **Main → Thinking view**, to see it:
+
+- a top-down map with a dot per player: green is the AI, red its target, orange anyone attacking it, grey the rest;
+- a short line for the way each one faces, and a pale dot where it expects them next;
+- underneath, the plan it chose and what it knows about its target.
+
+**Simulation 2: playing the exchange out first.** Before it commits up close, it plays the next exchange against that player 900 times: 300 for each of three plans.
+
+| Plan | When it wins the simulations |
+|---|---|
+| Punch first | Its punches have been landing on them, or little is known about them yet |
+| Break their guard | They guard most of its punches |
+| Let them swing, then punish | They swing first a lot, more so when its own counter is ready |
+
+The simulations use that player's profile: how often they guard, how often they swing first, how often they counter. The label shows the result, for example `900 simulated: break their guard`.
+
+**Training.** One profile per player name:
+
+- what they do: swings, guards, counters, dashes;
+- hits they land and take on anyone it can see, so it also learns from fights it is only watching;
+- how its own punches fared against them: landed, or did nothing;
+- who beat whom. Losing to someone makes it more careful with them (their hits count for more in the simulations); beating them, less.
+
+It is saved to `UndyingHeroAI_training.json` after every win or loss and every 30 seconds, and loaded on the next run, so it doesn't start from nothing. That needs an executor that can write files; without one the training lasts for the run. **Main → Save training now** and **Forget all training** do what they say.
+
+What this is not: a copy of the game's physics. The thinking space is the AI's own tracking plus a half-second prediction, drawn from above. The simulated exchanges are a simple model of who does what first, not a replay of the game. I haven't been able to check any of it in the live game.
+
 ## Thinking, aiming and learning
 
 New in 2.7, for moves that missed a moving target or came out too late.
@@ -349,8 +380,8 @@ Latest results, at 90 ms simulated ping:
 
 | Check | Result |
 |---|---|
-| Brain spec (Luau) | 510 passed, 0 failed |
-| Roblox run: normal start on PC | 143 passed, 0 failed |
+| Brain spec (Luau) | 524 passed, 0 failed |
+| Roblox run: normal start on PC | 151 passed, 0 failed |
 | Roblox run: phone, no WindUI, controls fighting back | 48 passed, 0 failed |
 | Roblox run: start-up breaks halfway | 13 passed, 0 failed |
 | Real-game fight scenarios (9) | 62 passed, 0 failed |
@@ -414,7 +445,7 @@ The breakdown of what hit the punch trap AI found two problems, both now fixed:
 
 Version 2.3 against the old movement and targeting settings (`standoff` on, `directClose` off, `stickyTarget` off), 30 fights: the new defaults won 17, the old settings 13.
 
-On Hard, version 2.5 wins 11 of 12 (2.2 won 9). With 12 seeds, runs swing by about two wins, so that is not a clear gain. Brutal still beats it every time: two bots attacking at once is its weakest spot.
+On Hard, version 3.0 wins 11 of 12 (2.2 won 9). With 12 seeds, runs swing by about two wins, so that is not a clear gain. Brutal still beats it every time: two bots attacking at once is its weakest spot.
 
 The prediction gain is real but small, because the arena's bots move predictably. The arena is a test bed and not the real game: TSB's hitboxes, animation ids and timings differ, so tune the AnimDB and the cooldowns in `Brain.KITS` against the real game.
 

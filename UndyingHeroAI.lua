@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   UNDYING HERO AI  ::  an AI that plays The Strongest Battlegrounds
-  Version 2.7.0-exp   (single-file build)
+  Version 3.0.0-exp   (single-file build)
 ================================================================================
 
   WHAT THIS IS
@@ -45,6 +45,33 @@
     Combat tab -> "Character styles" switches this off (generic combos).
     Wall combos: when the game offers one (someone knocked into a wall) it
     takes it at once.
+
+  THE THINKING SPACE, SIMULATIONS AND SAVED TRAINING (new in 3.0)
+    * Simulation 1, the thinking space: everyone on the field as the AI
+      holds them in its head: where they are, which way they face, how fast
+      they move, where it expects them in half a second, what they're doing,
+      whether their dash / evasive / counter is thought to be up. Press
+      WATCH IT THINK on the panel (or Main tab -> Thinking view) to see it:
+      a top-down map with a dot per player, a pale dot where it expects them
+      next, and under it the plan and what it knows about its target.
+    * Simulation 2: before it commits up close it plays the next exchange
+      against that player 900 times (300 for each of three plans: punch
+      first, break their guard, let them swing and punish), with what their
+      profile says they do: how often they guard, swing first, counter.
+      The plan that comes out best is used. With little known about someone
+      it punches first and learns.
+    * Training: a profile per player name. It counts what they do (swings,
+      guards, counters, dashes), the hits they land and take on anyone it
+      can see, not only in its own fights, and how its own punches fared
+      against them. Losing to someone makes it more careful with them;
+      beating them, less.
+    * The training is saved to UndyingHeroAI_training.json after every win
+      or loss and every 30 s, and loaded on the next run (needs an executor
+      that can write files). Main tab: Save training now, Forget all training.
+    What this is not: a copy of the game's physics. The thinking space is
+    the AI's own tracking and half-second prediction, and the simulated
+    exchanges are a simple model of who does what first, not a replay of
+    the game.
 
   THINKING, AIMING, LEARNING (new in 2.7)
     * Aim: every punch and move is sent with an aim point, the way the game's
@@ -308,7 +335,7 @@ local Brain = (function()
 --@@BRAIN_BEGIN
 local Brain = {}
 Brain.__index = Brain
-Brain.VERSION = "2.7.0-exp"
+Brain.VERSION = "3.0.0-exp"
 
 local sqrt, abs, floor, exp, log = math.sqrt, math.abs, math.floor, math.exp, math.log
 local cos, sin = math.cos, math.sin
@@ -1081,6 +1108,8 @@ Brain.DEFAULTS = {
   counterWait = 1.2,       -- seconds to stay off someone who may be in a counter stance
   counterFresh = 0.2,      -- our own counter is only thrown this soon after their swing starts
   useStyle = true,         -- play each character its own way (Brain.STYLES): its combos, way in, crowd move
+  simulate = true,         -- play the next exchange out many times against what is known of this player, take the best plan
+  simRollouts = 300,       -- simulated exchanges per plan (3 plans) each time it decides
   think = true,            -- weigh each move's chance to land where they'll be, throw the best or none
   thinkMin = 0.15,         -- a move less likely than this to land is held (half that into an opening).
                            -- 0.35 held too many: in the arena it could no longer finish fights
@@ -1151,6 +1180,7 @@ function Brain:reset()
   self.evasiveTry = nil    -- last ragdoll-cancel press, until we're seen standing
   self.hazards = {}
   self.routeBook = self.routeBook or {}     -- what has worked on each opponent (kept across resets)
+  self.profiles = self.profiles or {}       -- what is known about each player (kept across resets, saved by the host)
   self.nextJuke = 0
   self.stats = { m1 = 0, dash = 0, block = 0, counter = 0, skill = 0, ult = 0, evasive = 0,
                  predictedShots = 0, gatedSkips = 0, baits = 0, dumps = 0, anticipations = 0,
@@ -1235,8 +1265,170 @@ function Brain:_spend(key, cd) self.ready[key] = self.now + cd end
 --------------------------------------------------------------------------------
 -- ENEMY MODEL: kinematics, action stream, cooldown inference, habits.
 --------------------------------------------------------------------------------
+--------------------------------------------------------------------------------
+-- TRAINING: a profile per player (by name), built from everything the AI
+-- sees them do, to anyone, and from how its own attacks fared against them.
+-- The host saves and loads it (exportTraining / importTraining), so the AI
+-- doesn't start from nothing each run.
+--   seen     seconds watched        swings / blocks / counters / dashes  what they did
+--   landed   hits they landed on anyone      tookHits  hits they took from anyone
+--   myHit    our punches that hurt them      myBlocked our punches that did nothing
+--   beatMe   times they killed us            iBeat     times we killed them
+--   caution  0..1, up when they beat us, down when we beat them
+--------------------------------------------------------------------------------
+function Brain:_profile(name)
+  name = tostring(name or "?")
+  local p = self.profiles[name]
+  if not p then
+    p = { seen = 0, swings = 0, blocks = 0, counters = 0, dashes = 0, landed = 0, tookHits = 0,
+          myHit = 0, myBlocked = 0, beatMe = 0, iBeat = 0, caution = 0 }
+    self.profiles[name] = p
+  end
+  return p
+end
+
+function Brain:exportTraining()
+  return { v = 1, profiles = self.profiles, routeBook = self.routeBook }
+end
+
+function Brain:importTraining(t)
+  if type(t) ~= "table" then return false end
+  local n = 0
+  if type(t.profiles) == "table" then
+    for name, p in pairs(t.profiles) do
+      if type(name) == "string" and type(p) == "table" then
+        local mine = self:_profile(name)
+        for k, v in pairs(p) do
+          if type(v) == "number" and v == v and mine[k] ~= nil then mine[k] = v end
+        end
+        n = n + 1
+      end
+    end
+  end
+  if type(t.routeBook) == "table" then
+    for key, book in pairs(t.routeBook) do
+      if type(key) == "string" and type(book) == "table" then
+        local mine = self.routeBook[key] or {}
+        self.routeBook[key] = mine
+        for rn, e in pairs(book) do
+          if type(rn) == "string" and type(e) == "table" and type(e.n) == "number" and type(e.dmg) == "number" then
+            mine[rn] = { n = e.n, dmg = e.dmg }
+          end
+        end
+      end
+    end
+  end
+  self.stats.trainingLoaded = n
+  return true, n
+end
+
+--------------------------------------------------------------------------------
+-- SIMULATION 2: before committing up close, play the next exchange against
+-- this player many times over, with what their profile says they do: how
+-- often our punch meets their guard, how often they swing first, how often
+-- they counter. Three plans are played out (cfg.simRollouts times each):
+--   rush   punch first
+--   break  open with a guard break (an unblockable move, a grab, a downslam)
+--   wait   guard up, let them swing, punish
+-- The plan with the best average (damage dealt minus damage taken, the
+-- taken part weighed more against someone who has beaten us) is used.
+--------------------------------------------------------------------------------
+function Brain:_simulate(me, tgt, now)
+  local cfg = self.cfg
+  local m = tgt._m
+  local p = m and m.prof
+  if not p then return nil end
+  local hits, blocked = p.myHit, p.myBlocked
+  local pBlock = (p.blocks * 0.5 + blocked + 1) / (p.blocks * 0.5 + blocked + hits + 4)
+  local rate = p.swings / math.max(p.seen, 6)                 -- swings per second while watched
+  local pSwing = clamp(rate * 0.5 + 0.08, 0.05, 0.9)          -- they swing in the next half second
+  local pCounter = 0
+  if m.hasCounter and self:_up(m, "counter") then
+    pCounter = clamp((p.counters + 1) / (p.counters + p.swings * 0.15 + 5), 0.05, 0.6)
+  end
+  local haveBreak = self:_roleReady(me, "gb") ~= nil or self:_roleReady(me, "grab") ~= nil
+  local haveCounter = self:_roleReady(me, "counter") ~= nil
+  local fear = 1 + (p.caution or 0)
+  local N = cfg.simRollouts or 300
+  local rand = self.rand
+  local sum = { rush = 0, ["break"] = 0, wait = 0 }
+  for _ = 1, N do
+    -- rush: punch first
+    local r = rand()
+    if r < pCounter then sum.rush = sum.rush - 15 * fear
+    elseif rand() < pBlock then
+      if rand() < pSwing then sum.rush = sum.rush - 6 * fear end
+    else sum.rush = sum.rush + 12 end
+    -- break: a guard break first
+    if haveBreak then
+      if rand() < pBlock then sum["break"] = sum["break"] + 14
+      elseif rand() < pSwing * 0.7 then sum["break"] = sum["break"] - 8 * fear
+      else sum["break"] = sum["break"] + 8 end
+    else
+      -- a downslam: three punches into the guard first
+      if rand() < pCounter then sum["break"] = sum["break"] - 15 * fear
+      elseif rand() < pBlock then sum["break"] = sum["break"] + 9
+      else sum["break"] = sum["break"] + 10 end
+    end
+    -- wait: guard, let them swing, punish
+    local swung = rand() < pSwing or rand() < pSwing
+    if swung then
+      if haveCounter then sum.wait = sum.wait + 16 else sum.wait = sum.wait + 9 end
+    else
+      sum.wait = sum.wait - 1.5
+    end
+  end
+  local best, bestV = "rush", -HUGE
+  for _, name in ipairs({ "rush", "break", "wait" }) do
+    local v = sum[name] / N
+    sum[name] = v
+    -- (punching first is the default: another plan has to be clearly better)
+    if v > bestV + 1.0 or (name == "rush" and v > bestV) then best, bestV = name, v end
+  end
+  -- too little is known about them yet: punch first, and learn
+  if p.seen < 8 and hits + blocked < 4 then best = "rush" end
+  self.stats.sims = (self.stats.sims or 0) + N * 3
+  self.plan = { name = best, t = now, id = tgt.id, sims = N * 3, rush = sum.rush, brk = sum["break"], wait = sum.wait,
+                pBlock = pBlock, pSwing = pSwing, pCounter = pCounter }
+  return self.plan
+end
+
+--------------------------------------------------------------------------------
+-- SIMULATION 1: the thinking space. Everyone on the field as the AI holds
+-- them in its head: where they are, which way they face, how fast they move,
+-- where it expects them in half a second, what they're doing, what it
+-- thinks is on cooldown, what it knows about them. For the host to draw.
+--------------------------------------------------------------------------------
+function Brain:thinkingSpace()
+  local out = { ents = {}, plan = self.plan, sims = self.stats.sims or 0, target = self.targetId }
+  local foes = self._foes or {}
+  for i = 1, math.min(#foes, 16) do
+    local o = foes[i]
+    local m = o._m
+    if m then
+      local px, pz = self:_predict(o, m, 0.5)
+      local state = "idle"
+      if o.ragdolled then state = "down" elseif o.countering then state = "counter"
+      elseif o.blocking then state = "block" elseif o.attacking then state = "attack"
+      elseif o.stunned then state = "stunned" elseif o.action == "dash" then state = "dash" end
+      local prof = m.prof
+      out.ents[#out.ents + 1] = {
+        id = o.id, name = o.name, x = o.pos.x, y = o.pos.y, z = o.pos.z,
+        fx = o.look and o.look.x or 0, fz = o.look and o.look.z or 0,
+        vx = m.vx, vz = m.vz, px = px, pz = pz, d = o._d, state = state,
+        target = o.id == self.targetId, hostile = self:_hostile(o, self.now),
+        dashUp = self:_up(m, "dash"), evasiveUp = self:_up(m, "evasive"),
+        counterUp = m.hasCounter and self:_up(m, "counter") or false,
+        swings = prof and prof.swings or 0, landed = prof and prof.landed or 0, caution = prof and prof.caution or 0,
+      }
+    end
+  end
+  return out
+end
+
 function Brain:_memFor(o, now)
   local m = self.mem[o.id]
+  if m and not m.prof then m.prof = self:_profile(o.name or o.class or o.id) end
   if not m then
     m = {
       id = o.id, class = o.class or o.name or "enemy", firstSeen = now, lastSeen = now,
@@ -1247,6 +1439,7 @@ function Brain:_memFor(o, now)
       dmgToMe = 0, lastHitMeT = -100, blockTime = 0, blockStart = nil,
     }
     self.mem[o.id] = m
+    m.prof = self:_profile(o.name or o.class or o.id)
   end
   return m
 end
@@ -1289,6 +1482,13 @@ function Brain:_onEnemyAction(m, a, now)
   end
   if a == "counter" then m.hasCounter = true end
   if a == "evasive" then self:_log("enemy_evasive", tostring(m.class)) end
+  local prof = m.prof
+  if prof then
+    if ATTACK[a] then prof.swings = prof.swings + 1
+    elseif a == "block" then prof.blocks = prof.blocks + 1
+    elseif a == "counter" then prof.counters = prof.counters + 1
+    elseif a == "dash" then prof.dashes = prof.dashes + 1 end
+  end
 end
 
 function Brain:_observe(o, m, now)
@@ -1329,6 +1529,7 @@ function Brain:_observe(o, m, now)
     m.dy = o.pos.y - (m.py or o.pos.y)
     m.py = o.pos.y
   end
+  if m.prof and dt > 0 and dt < 0.5 and (o._d or 99) < 60 then m.prof.seen = m.prof.seen + dt end
   m.lastT, m.lastSeen = now, now
 
   -- action stream ("animation reading")
@@ -1650,12 +1851,14 @@ function Brain:_judgeHit(o, m, now, lat, closing)
     h.judged = true
     m.noDmg = 0
     m.hitByMeT = now
+    if m.prof then m.prof.myHit = m.prof.myHit + 1 end
     self.stats.hitsSeen = (self.stats.hitsSeen or 0) + 1
   elseif now - h.t > lat + h.wind + 0.3 or (closing and now - h.t > lat + h.wind + 0.1) then
     h.judged = true
     if not h.skill and h.d <= self.kit.m1Range then
       m.noDmg = (m.noDmg or 0) + 1
       m.noDmgT = now
+      if m.prof then m.prof.myBlocked = m.prof.myBlocked + 1 end
     end
   elseif closing then
     h.judged = true     -- replaced before it could be judged: not counted either way
@@ -1700,6 +1903,13 @@ function Brain:_perceive(snap, me, now)
         -- marked as a friend: never a target, never a threat, never in the way of a hit
         if not o.dead then friends[#friends + 1] = o end
       elseif o.dead then
+        if self.dead[o.id] == nil and o.id == self.targetId then
+          -- our target went down: we beat them
+          local wp = self:_profile(o.name or o.class or o.id)
+          wp.iBeat = wp.iBeat + 1
+          wp.caution = clamp(wp.caution - 0.1, 0, 1)
+          self.trainingDirty = true
+        end
         self.dead[o.id] = now
       else
         local ux, uz, d = unit(o.pos.x - mx, o.pos.z - mz)
@@ -1738,6 +1948,31 @@ function Brain:_perceive(snap, me, now)
           self._far = o      -- too far to fight, not too far to walk to
         end
       end
+    end
+  end
+  -- Watching the field: someone's health dropped. Whoever is next to them,
+  -- facing them and swinging (or swung a moment ago) landed that hit. It is
+  -- written to both profiles, whether or not either of them is our target.
+  for i = 1, #foes do
+    local vic = foes[i]
+    local vm = vic._m
+    if vm and vic.hp ~= nil then
+      if vm.lastHp ~= nil and vic.hp < vm.lastHp - 0.5 then
+        local who = nil
+        for j = 1, #foes do
+          local a = foes[j]
+          if a ~= vic and a._m and hyp(a.pos.x - vic.pos.x, a.pos.z - vic.pos.z) < 9 then
+            local b = a._m.beats
+            if a.attacking or (b and b[#b] and now - b[#b] < 0.7) then who = a; break end
+          end
+        end
+        if vm.prof then vm.prof.tookHits = vm.prof.tookHits + 1 end
+        if who and who._m.prof then
+          who._m.prof.landed = who._m.prof.landed + 1
+          self.stats.hitsWatched = (self.stats.hitsWatched or 0) + 1
+        end
+      end
+      vm.lastHp = vic.hp
     end
   end
   table.sort(foes, function(a, b) return a._d < b._d end)
@@ -3357,7 +3592,36 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
     return
   end
 
-  if tgt.blocking then
+  -- Simulation 2: play the next exchange out against this player and take
+  -- the plan that comes out best (see _simulate).
+  local plan = nil
+  if cfg.simulate and free and not tgt.stunned and not tgt.recovering and not self.route then
+    plan = self.plan
+    if not plan or plan.id ~= tgt.id or now - plan.t > 0.6 then plan = self:_simulate(me, tgt, now) end
+  end
+  if plan and plan.name == "wait" and not tgt.attacking and tgt._facing > 0.3 and cfg.autoBlock
+     and now >= (self.waitDone or 0) then
+    -- guard up for a moment: the simulations say they swing first
+    self.waitSince = self.waitSince or now
+    if now - self.waitSince < 0.7 then
+      it.block = true
+      if not self.blocking then
+        self.blocking = true
+        self.blockStart = now
+        self.stats.block = self.stats.block + 1
+      end
+      self.blockUntil = now + 0.15
+      self:_setState(it, "BAIT", "guard up: " .. plan.sims .. " simulated exchanges say they swing first")
+      return
+    end
+    self.waitSince, self.waitDone = nil, now + 3
+  else
+    self.waitSince = nil
+  end
+  local openBreak = plan ~= nil and plan.name == "break" and not tgt.blocking and now >= (self.breakDone or 0)
+  if openBreak then self.breakDone = now + 2.5 end
+
+  if tgt.blocking or openBreak then
     if free then
       local br = kit.routes.breaker
       local brSlot = nil
@@ -3816,6 +4080,20 @@ function Brain:update(snap, dt)
   local badPos = me and me.pos and not (fin(me.pos.x) and fin(me.pos.z))
   if not me or me.dead or not me.pos or badPos then
     if me and me.dead then
+      if not self.wasDead then
+        -- beaten: whoever hurt us last gets more respect next time
+        local killer, last = nil, -HUGE
+        for _, mm in pairs(self.mem) do
+          if (mm.lastHitMeT or -HUGE) > last then killer, last = mm, mm.lastHitMeT end
+        end
+        if killer and killer.prof and self.now - last < 8 then
+          killer.prof.beatMe = killer.prof.beatMe + 1
+          killer.prof.caution = clamp(killer.prof.caution + 0.25, 0, 1)
+          self.stats.lossesLearned = (self.stats.lossesLearned or 0) + 1
+        end
+        self.trainingDirty = true
+      end
+      self.wasDead = true
       self:_closeEpisode(0, true)
       self.buffed = false          -- toggles reset with the new life
     else
@@ -3835,6 +4113,7 @@ function Brain:update(snap, dt)
   if me.maxHp ~= nil and not fin(me.maxHp) then me.maxHp = 100 end
   if type(me.pos.y) ~= "number" or not fin(me.pos.y) then me.pos.y = 0 end
 
+  self.wasDead = false
   local lat = self:_latency(snap)
   self.lat = lat
   self:_confirmPending(me, now, lat)
@@ -4119,6 +4398,11 @@ function Brain:_finish(it, me, foes, tgt, snap, now)
     if tr then dbg.matchup = tr.kind end
   end
   if self.thought and now - self.thought.t < 1.2 then dbg.thinks = self.thought.text end
+  local pl = self.plan
+  if pl and now - pl.t < 1.5 then
+    local names = { rush = "punch first", ["break"] = "break their guard", wait = "let them swing" }
+    dbg.plan = pl.sims .. " simulated: " .. tostring(names[pl.name] or pl.name)
+  end
   self:_scoreRouteIdle(tgt, now)
   if tgt then
     dbg.dist = tgt._d
@@ -5579,6 +5863,143 @@ local function main()
   end
   loadFriends()
 
+  ------------------------------------------------------------------------------
+  -- TRAINING FILE: what the AI has learned about each player (their habits,
+  -- which of its combos work on them, who has beaten it) is written to
+  -- UndyingHeroAI_training.json and read back on the next run, so it doesn't
+  -- start from nothing. Needs an executor with writefile / readfile.
+  ------------------------------------------------------------------------------
+  local TRAINING_FILE = "UndyingHeroAI_training.json"
+  local function countProfiles()
+    local n = 0
+    for _ in pairs(brain.profiles or {}) do n = n + 1 end
+    return n
+  end
+  local function saveTraining()
+    if type(writefile) ~= "function" then return false end
+    local ok = pcall(function() writefile(TRAINING_FILE, HttpService:JSONEncode(brain:exportTraining())) end)
+    if ok then
+      State.trainingSavedAt = now()
+      brain.trainingDirty = false
+    end
+    return ok
+  end
+  local function loadTraining()
+    if type(readfile) ~= "function" or type(isfile) ~= "function" then return end
+    pcall(function()
+      if not isfile(TRAINING_FILE) then return end
+      local ok, n = brain:importTraining(HttpService:JSONDecode(readfile(TRAINING_FILE)))
+      if ok then State.trainingLoaded = n end
+    end)
+  end
+  local function forgetTraining()
+    brain.profiles, brain.routeBook = {}, {}
+    for _, m in pairs(brain.mem) do m.prof = nil end
+    saveTraining()
+  end
+  loadTraining()
+
+  ------------------------------------------------------------------------------
+  -- THINKING VIEW: watch what the AI holds in its head. A top-down map of
+  -- everyone it tracks (Simulation 1): a dot where they are, a line for the
+  -- way they face, a small pale dot where it expects them in half a second.
+  -- Red = its target, orange = attacking it, grey = others, green = itself.
+  -- Underneath: how many exchanges it has simulated (Simulation 2), the plan
+  -- they gave, and what it knows about its target.
+  ------------------------------------------------------------------------------
+  local Think = { on = false, gui = nil, dots = {}, at = -10 }
+  local THINK_R, THINK_PX = 60, 105        -- studs shown from the middle, and pixels for that
+  local function thinkDot(i)
+    local d = Think.dots[i]
+    if d then return d end
+    d = {}
+    d.dot = mk("Frame", { Size = UDim2.fromOffset(9, 9), AnchorPoint = Vector2.new(0.5, 0.5), BorderSizePixel = 0 }, Think.map)
+    corner(d.dot, 5)
+    d.ghost = mk("Frame", { Size = UDim2.fromOffset(5, 5), AnchorPoint = Vector2.new(0.5, 0.5), BorderSizePixel = 0,
+      BackgroundTransparency = 0.45 }, Think.map)
+    corner(d.ghost, 3)
+    d.face = mk("Frame", { Size = UDim2.fromOffset(2, 2), AnchorPoint = Vector2.new(0.5, 0.5), BorderSizePixel = 0,
+      BackgroundColor3 = Color3.fromRGB(255, 255, 255) }, Think.map)
+    d.name = mk("TextLabel", { Size = UDim2.fromOffset(90, 12), AnchorPoint = Vector2.new(0.5, 1), BackgroundTransparency = 1,
+      TextColor3 = Color3.fromRGB(230, 230, 240), TextSize = 10, Font = Enum.Font.Gotham, Text = "" }, Think.map)
+    Think.dots[i] = d
+    return d
+  end
+  local function buildThinkView()
+    local sg = newScreenGui("UndyingHeroAI_Think", 55)
+    local frame = mk("Frame", { Name = "View", Size = UDim2.fromOffset(230, 330), AnchorPoint = Vector2.new(1, 0),
+      Position = UDim2.new(1, -10, 0, 60), BackgroundColor3 = Color3.fromRGB(14, 16, 24), BackgroundTransparency = 0.15,
+      BorderSizePixel = 0 }, sg)
+    corner(frame, 10)
+    mk("TextLabel", { Size = UDim2.new(1, 0, 0, 18), BackgroundTransparency = 1, TextColor3 = Color3.fromRGB(255, 196, 70),
+      TextSize = 12, Font = Enum.Font.GothamBold, Text = "WHAT THE AI IS THINKING" }, frame)
+    Think.map = mk("Frame", { Name = "Map", Size = UDim2.fromOffset(210, 210), Position = UDim2.fromOffset(10, 20),
+      BackgroundColor3 = Color3.fromRGB(26, 30, 44), BorderSizePixel = 0, ClipsDescendants = true }, frame)
+    corner(Think.map, 8)
+    Think.me = mk("Frame", { Size = UDim2.fromOffset(9, 9), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+      BackgroundColor3 = Color3.fromRGB(80, 220, 120), BorderSizePixel = 0 }, Think.map)
+    corner(Think.me, 5)
+    Think.text = mk("TextLabel", { Size = UDim2.new(1, -16, 0, 92), Position = UDim2.fromOffset(8, 234), BackgroundTransparency = 1,
+      TextColor3 = Color3.fromRGB(225, 228, 238), TextSize = 11, Font = Enum.Font.Gotham, TextWrapped = true,
+      TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, Text = "" }, frame)
+    Think.gui, Think.frame = sg, frame
+  end
+  local function updateThinkView(root)
+    if not Think.on or not Think.gui then return end
+    local t = now()
+    if t - Think.at < 0.1 then return end
+    Think.at = t
+    local ts = brain:thinkingSpace()
+    local mx, mz = root.Position.X, root.Position.Z
+    local scale = THINK_PX / THINK_R
+    local shown, target = 0, nil
+    for i, e in ipairs(ts.ents) do
+      local d = thinkDot(i)
+      local x, z = (e.x - mx) * scale, (e.z - mz) * scale
+      local gx, gz = (e.px - mx) * scale, (e.pz - mz) * scale
+      local col = Color3.fromRGB(150, 155, 170)
+      if e.target then col = Color3.fromRGB(255, 70, 70) elseif e.hostile then col = Color3.fromRGB(255, 160, 60) end
+      d.dot.Position = UDim2.new(0.5, x, 0.5, z)
+      d.dot.BackgroundColor3 = col
+      d.ghost.Position = UDim2.new(0.5, gx, 0.5, gz)
+      d.ghost.BackgroundColor3 = col
+      d.face.Position = UDim2.new(0.5, x + e.fx * 7, 0.5, z + e.fz * 7)
+      d.name.Position = UDim2.new(0.5, x, 0.5, z - 6)
+      d.name.Text = tostring(e.name or "?") .. (e.state ~= "idle" and (" [" .. e.state .. "]") or "")
+      d.dot.Visible, d.ghost.Visible, d.face.Visible, d.name.Visible = true, true, true, true
+      shown = i
+      if e.target then target = e end
+    end
+    for i = shown + 1, #Think.dots do
+      local d = Think.dots[i]
+      d.dot.Visible, d.ghost.Visible, d.face.Visible, d.name.Visible = false, false, false, false
+    end
+    local lines = { "Simulation 1: tracking " .. #ts.ents .. " player(s), " .. countProfiles() .. " known in training",
+                    "Simulation 2: " .. tostring(ts.sims) .. " exchanges simulated" }
+    local pl = ts.plan
+    if pl then
+      lines[#lines + 1] = string.format("Plan: %s  (punch first %.1f, break guard %.1f, let them swing %.1f)",
+        ({ rush = "punch first", ["break"] = "break their guard", wait = "let them swing" })[pl.name] or tostring(pl.name),
+        pl.rush or 0, pl.brk or 0, pl.wait or 0)
+      lines[#lines + 1] = string.format("They guard %d%%, swing first %d%%, counter %d%%",
+        math.floor((pl.pBlock or 0) * 100 + 0.5), math.floor((pl.pSwing or 0) * 100 + 0.5), math.floor((pl.pCounter or 0) * 100 + 0.5))
+    end
+    if target then
+      lines[#lines + 1] = string.format("%s: %d swings seen, %d hits landed, careful %d%%  dash %s  evasive %s",
+        tostring(target.name), target.swings, target.landed, math.floor(target.caution * 100 + 0.5),
+        target.dashUp and "up" or "down", target.evasiveUp and "up" or "down")
+    end
+    Think.text.Text = table.concat(lines, "\n")
+  end
+  local function setThinkView(on)
+    on = on and true or false
+    Think.on = on
+    if on and not Think.gui then pcall(buildThinkView) end
+    if Think.gui then pcall(function() Think.gui.Enabled = on end) end
+    if UI.thinkToggle then pcall(function() UI.thinkToggle:Set(on) end) end
+    if Panel then Panel.refresh() end
+  end
+
   local function friendsText()
     local list = friendNames()
     if #list == 0 then return "No friends yet. Pick a player above and press Add as friend." end
@@ -6369,6 +6790,12 @@ local function main()
     if not State.enabled then return end
     local char, hum, root = getChar()
     if not char then return end
+    -- training: saved after a win or a loss, and every 30 s while fighting
+    if brain.trainingDirty or now() - (State.trainingSavedAt or -10) > 30 then
+      State.trainingSavedAt = now()
+      pcall(saveTraining)
+    end
+    pcall(updateThinkView, root)
     local t = now()
     if t - State.pingAt > 1 then
       State.ping = readPing()
@@ -7135,6 +7562,20 @@ local function main()
         end
         setPunchTrap(v)
       end })
+    UI.thinkToggle = Main:Toggle({ Title = "Thinking view", Desc = "Watch what the AI holds in its head: a top-down map of everyone it tracks and where it expects them next, the exchanges it simulated and the plan they gave",
+      Value = false, Callback = function(v)
+        v = v and true or false
+        if v ~= Think.on then setThinkView(v) end
+      end })
+    UI.trainInfo = Main:Paragraph({ Title = "Training", Desc = "Loaded " .. tostring(State.trainingLoaded or 0) .. " player(s) from the last runs. Saved to UndyingHeroAI_training.json after every win or loss and every 30 s." })
+    Main:Button({ Title = "Save training now", Callback = function()
+      local ok = saveTraining()
+      notify("Undying Hero AI", ok and ("Training saved: " .. countProfiles() .. " player(s)") or "This executor can't write files: training lasts for this run only")
+    end })
+    Main:Button({ Title = "Forget all training", Desc = "Start from nothing again", Callback = function()
+      forgetTraining()
+      notify("Undying Hero AI", "Training forgotten")
+    end })
     UI.humanToggle = Main:Toggle({ Title = "Humanize", Desc = "Play like a person: no camera lock (the view turns toward the enemy naturally), human reaction time, and the character turns instead of snapping round",
       Value = Settings.Humanize == true, Callback = function(v)
         v = v and true or false
@@ -7192,6 +7633,7 @@ local function main()
     Combat:Section({ Title = "Offense" })
     brainToggle(Combat, "Use Moves (1-4)", "Your character's four moves", "useSkills")
     brainToggle(Combat, "Use Awakening (G)", "Awaken when the bar is full", "useUltimate")
+    brainToggle(Combat, "Simulate before committing", "Play the next exchange out hundreds of times against what it knows of this player (how often they guard, swing first, counter) and take the plan that comes out best", "simulate")
     brainToggle(Combat, "Think before a move", "Weigh each move's chance to land where the target will be (their speed, your ping, the move's windup); throw the best one, or none and keep punching", "think")
     brainToggle(Combat, "Learn the opponent", "Keep score of which combos take health off this player and favour those", "learnRoutes")
     brainToggle(Combat, "Character styles", "Play each character its own way: its own combos (from the TSB wiki), its way in, its crowd move, a grab or a shot against a ready counter", "useStyle")
@@ -7414,7 +7856,7 @@ local function main()
   local function buildPanel(full)
     local P = { buttons = {}, visible = true, collapsed = false, full = full }
     local W, BTN_H, GAP, TITLE_H, STATUS_H = 220, 34, 6, 30, full and 64 or 44
-    local keys = { "AI", "Char", "Fight", "Trap", "Lock", "Friend", "Target" }
+    local keys = { "AI", "Char", "Fight", "Trap", "Lock", "Think", "Friend", "Target" }
     if Window then keys[#keys + 1] = "Menu" end
     if full then
       keys[#keys + 1] = "CamLock"
@@ -7501,6 +7943,8 @@ local function main()
         b.Fight.BackgroundColor3 = brain.cfg.fightMode and COLORS.on or COLORS.btn
         b.Trap.Text = brain.cfg.punchTrap and "PUNCH TRAP: ON" or "PUNCH TRAP: OFF"
         b.Trap.BackgroundColor3 = brain.cfg.punchTrap and COLORS.on or COLORS.btn
+        b.Think.Text = Think.on and "THINKING VIEW: ON" or "WATCH IT THINK"
+        b.Think.BackgroundColor3 = Think.on and COLORS.on or COLORS.btn
         local ln = lockedName()
         b.Lock.Text = ln and ("LOCKED: " .. tostring(ln) .. " (tap = unlock)") or "LOCK ONTO A PLAYER"
         b.Lock.BackgroundColor3 = ln and COLORS.on or COLORS.btn
@@ -7553,6 +7997,7 @@ local function main()
       setCharacter(list[i % #list + 1])
     end)
     on("Lock", toggleLock)
+    on("Think", function() setThinkView(not Think.on) end)
     on("Friend", friendCurrentTarget)
     on("Target", function()
       local i = 1
@@ -7788,6 +8233,8 @@ local function main()
 
   local function destroy()
     pcall(setEnabled, false)
+    pcall(saveTraining)
+    pcall(function() if Think.gui then Think.gui:Destroy() end end)
     pcall(function() if State.threatHl then State.threatHl:Destroy() end end)
     pcall(function() if State.threatLine then State.threatLine:Destroy() end end)
     State.threatHl, State.threatLine = nil, nil
@@ -7802,6 +8249,7 @@ local function main()
     Panel = Panel, Boot = Boot, Window = Window,
     SetEnabled = function(on, message) setEnabled(on, message, true) end,
     SetFightMode = setFightMode, SetFriend = setFriend, Destroy = destroy,
+    SaveTraining = saveTraining, LoadTraining = loadTraining, SetThinkView = setThinkView, Think = Think,
     Diagnostics = diagnosticsText,
   }
 

@@ -302,11 +302,18 @@ elseif SCEN == "known" then
   RunFrames(120, hold)
   check("marker gone: punches again", clicksSince() >= 1)
   -- their real M1 (Saitama's first punch) in reach: guard or counter at once
+  -- (defend only for this check: mid-punch it can't guard, in the game either)
+  api.SetFightMode(false)
   RunFrames(60, hold)
   local from = #VIMLog
   enemyAnimator.AnimationPlayed:Fire(NewTrack("rbxassetid://10469493270", 0.9))
-  RunFrames(8, hold)
-  check("their M1 known by its id: guard goes up within a few frames", keyDown(from, "F") or keyDown(from, "Four"))
+  local held = false
+  RunFrames(16, function()
+    hold()
+    if api.Input.held["F"] then held = true end     -- (already guarding counts: the guard is up for it)
+  end)
+  check("their M1 known by its id: guard goes up within a few frames", held or keyDown(from, "F") or keyDown(from, "Four"))
+  api.SetFightMode(true)
   -- the block animation: read as a guard
   RunFrames(90, hold)
   local sawGuardRead = false

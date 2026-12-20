@@ -1462,5 +1462,87 @@ do
   check("thinking can be switched off", Brain.new({ think = false }).cfg.think == false)
 end
 
+
+-- 46. training: profiles, the simulated-exchange planner, the thinking space, saving
+do
+  -- watching someone: what they do is counted in their profile, by name
+  local b = Brain.new({ seed = 1601, reactChance = 1, reactionTime = 0, fightMode = false })
+  for i = 0, 40 do
+    local t = i * 0.05
+    local n = math.floor(t / 0.4)
+    b:update(snap(t, me(), { foe(1, 0, -30, { name = "Alice", action = "m1", attacking = true, attackKind = "melee",
+      attackRange = 6, actionT = n * 0.4, actionSure = true }) }), 0.05)
+  end
+  local pa = b.profiles["Alice"]
+  check("a profile per player name", pa ~= nil and pa.seen > 1.5, pa and pa.seen)
+  check("their swings are counted", pa ~= nil and pa.swings >= 4, pa and pa.swings)
+  -- watching the field: Bob hits Carol (neither is our target)
+  local b2 = Brain.new({ seed = 1602, reactChance = 1, reactionTime = 0, fightMode = false })
+  for i = 0, 10 do
+    local hp = (i >= 6) and 90 or 100
+    b2:update(snap(i * 0.05, me(), {
+      foe(1, 20, -20, { name = "Bob", action = "m1", attacking = true, attackKind = "melee", attackRange = 6, look = { x = 1, z = 0 } }),
+      foe(2, 24, -20, { name = "Carol", hp = hp }) }), 0.05)
+  end
+  check("a hit between two other players is learned from", b2.profiles["Bob"].landed >= 1 and b2.profiles["Carol"].tookHits >= 1,
+    b2.profiles["Bob"].landed)
+  -- losing to someone makes it more careful with them
+  local b3 = Brain.new({ seed = 1603, reactChance = 1, reactionTime = 0 })
+  b3:update(snap(0, me({ hp = 100 }), { foe(1, 0, -4, { name = "Dave", attacking = true, attackKind = "melee", attackRange = 6 }) }), 0.05)
+  b3:update(snap(0.05, me({ hp = 60 }), { foe(1, 0, -4, { name = "Dave", attacking = true, attackKind = "melee", attackRange = 6 }) }), 0.05)
+  local dead = me({ hp = 0 })
+  dead.dead = true
+  b3:update(snap(0.1, dead, { foe(1, 0, -4, { name = "Dave" }) }), 0.05)
+  check("a loss is learned from", b3.profiles["Dave"].beatMe == 1 and b3.profiles["Dave"].caution > 0, b3.profiles["Dave"].caution)
+
+  -- the planner: someone who guards everything -> open with a guard break
+  local b4 = Brain.new({ seed = 1604, kit = "StrongestHero", reactChance = 1, reactionTime = 0 })
+  b4:update(snap(0, me(), { foe(1, 0, -9, { name = "Turtle" }) }), 0.05)
+  local pt = b4.profiles["Turtle"]
+  pt.seen, pt.blocks, pt.myBlocked, pt.myHit, pt.swings = 60, 30, 25, 2, 3
+  local plan = b4:_simulate(me(), b4._tgt, 0.1)
+  check("someone who blocks everything: the plan is to break the guard", plan.name == "break", plan.name)
+  check("it really ran the simulations", plan.sims >= 900 and (b4.stats.sims or 0) >= 900, plan.sims)
+  -- someone who always swings first, and we have a counter -> let them swing
+  local b5 = Brain.new({ seed = 1605, kit = "HeroHunter", reactChance = 1, reactionTime = 0 })
+  b5:update(snap(0, me(), { foe(1, 0, -9, { name = "Masher" }) }), 0.05)
+  local pm = b5.profiles["Masher"]
+  pm.seen, pm.swings, pm.blocks, pm.myHit, pm.myBlocked = 60, 150, 0, 3, 12
+  local plan5 = b5:_simulate(me(), b5._tgt, 0.1)
+  check("someone who always swings first: the plan is to let them and punish", plan5.name == "wait", plan5.name)
+  -- nothing known about them: punch first
+  local b6 = Brain.new({ seed = 1606, kit = "StrongestHero", reactChance = 1, reactionTime = 0 })
+  b6:update(snap(0, me(), { foe(1, 0, -9, { name = "Stranger" }) }), 0.05)
+  b6.profiles["Stranger"].myHit = 6
+  check("someone our punches land on: punch first", b6:_simulate(me(), b6._tgt, 0.1).name == "rush")
+  -- the plan is used: against the turtle it opens with a guard break, not a punch
+  local b7 = Brain.new({ seed = 1607, kit = "StrongestHero", reactChance = 1, reactionTime = 0 })
+  b7:update(snap(0, me(), { foe(1, 0, -9, { name = "Turtle2" }) }), 0.05)
+  local p7 = b7.profiles["Turtle2"]
+  p7.seen, p7.blocks, p7.myBlocked, p7.myHit, p7.swings = 60, 30, 25, 2, 3
+  b7.lockUntil = 0
+  local r7 = b7:update(snap(0.4, me(), { foe(1, 0, -3, { name = "Turtle2", look = { x = 0, z = 1 } }) }), 0.05)
+  check("the plan is acted on: guard break first", r7.state == "GUARDBREAK", r7.state .. " " .. r7.reason)
+  check("the label shows the simulated plan", r7.debug and r7.debug.plan ~= nil and string.find(r7.debug.plan, "simulated", 1, true) ~= nil,
+    r7.debug and r7.debug.plan)
+
+  -- the thinking space: everyone, with where they are expected next
+  local b8 = Brain.new({ seed = 1608, reactChance = 1, reactionTime = 0 })
+  for i = 0, 5 do
+    b8:update(snap(i * 0.05, me(), { foe(1, i * 0.5, -10, { name = "Runner", vel = v(10, 0, 0) }), foe(2, -8, 6, { name = "Other" }) }), 0.05)
+  end
+  local ts = b8:thinkingSpace()
+  local runner = nil
+  for _, e in ipairs(ts.ents) do if e.name == "Runner" then runner = e end end
+  check("thinking space holds everyone", #ts.ents == 2 and runner ~= nil)
+  check("with where they will be in half a second", runner ~= nil and runner.px > runner.x + 2, runner and (runner.px - runner.x))
+  -- saving and loading
+  local saved = b4:exportTraining()
+  local fresh = Brain.new({ seed = 1609 })
+  local okImp, n = fresh:importTraining(saved)
+  check("training loads into a new brain", okImp and n >= 1 and fresh.profiles["Turtle"] ~= nil and fresh.profiles["Turtle"].blocks == 30)
+  check("bad training data is refused, not crashed on", fresh:importTraining("junk") == false and (fresh:importTraining({ profiles = { x = 5 } })) == true)
+end
+
 print(string.format("brain spec: %d passed, %d failed", passed, failed))
 if failed > 0 then error("brain spec failed") end

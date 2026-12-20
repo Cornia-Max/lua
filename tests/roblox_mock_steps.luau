@@ -666,6 +666,38 @@ do
   check("camera mode dropdown", E["Camera mode"] ~= nil)
 end
 
+-- TRAINING FILE and THINKING VIEW
+do
+  local files = {}
+  writefile = function(name, data) files[name] = data end
+  readfile = function(name) return files[name] end
+  isfile = function(name) return files[name] ~= nil end
+  local Http = game:GetService("HttpService")
+  local stored = nil
+  Http.JSONEncode = function(_, t) stored = t; return "ENCODED" end
+  Http.JSONDecode = function(_, _) return stored end
+  api.brain:_profile("Rival").swings = 7
+  check("training is written to its file", api.SaveTraining() == true and files["UndyingHeroAI_training.json"] == "ENCODED")
+  check("what is written holds the players", stored ~= nil and stored.profiles ~= nil and stored.profiles["Rival"] ~= nil)
+  api.brain.profiles = {}
+  api.LoadTraining()
+  check("training is read back on the next run", api.brain.profiles["Rival"] ~= nil and api.brain.profiles["Rival"].swings == 7)
+  check("the menu has the training controls", E["Save training now"] ~= nil and E["Forget all training"] ~= nil and E["Thinking view"] ~= nil)
+  -- the thinking view
+  api.SetEnabled(true)
+  api.Settings.TargetMode = "Nearest Player"
+  RunFrames(15)
+  api.Panel.buttons.Think.Activated:Fire()
+  check("the thinking view opens from its button", api.Think.on == true and api.Think.gui ~= nil)
+  RunFrames(30)
+  check("it draws the players it tracks", #api.Think.dots >= 1 and api.Think.dots[1].dot.Visible == true, #api.Think.dots)
+  check("it reports both simulations", string.find(api.Think.text.Text, "Simulation 1", 1, true) ~= nil
+    and string.find(api.Think.text.Text, "Simulation 2", 1, true) ~= nil, api.Think.text.Text)
+  RunFrames(15)
+  api.Panel.buttons.Think.Activated:Fire()
+  check("and closes again", api.Think.on == false)
+end
+
 -- TARGET LOCK: pick one player and it fights only them, even with someone else closer
 do
   api.SetFriend("Rival", false)
