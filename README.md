@@ -65,6 +65,50 @@ These are the TSB techniques it uses, from research on the wiki and the communit
 
 Side-dash jukes and the old keep-distance tactics are switches, off by default.
 
+## Fighting styles
+
+From version 2.5 every character is played its own way. The combos are the sample combos from the TSB wiki's Combos page and the community's character techs. The label over the AI's head names the technique it is doing, and the Main tab shows the style in use.
+
+| Character | How it plays | Main string | Full combo (their evasive is down) | On a crowd |
+|---|---|---|---|---|
+| Undying Hero | Brawler with a gun: dash in, downslam into Grave Maker, Point Blank to close, Crossfire on their swing | downslam into Grave Maker | M1s, Grave Maker, forward dash, M1s, a finisher | Grave Maker |
+| The Strongest Hero | Pure brawler: in their face, Shove and Normal Punch go through a guard | Consecutive Punches into Normal Punch | Consecutive Punches, Shove, Uppercut, Normal Punch | - |
+| Hero Hunter | Rushdown: mini uppercut into Flowing Water, side dash, Lethal Whirlwind Stream (Kyoto); Prey's Peril on their swing | Kyoto: Flowing Water, side dash, Whirlwind Stream | uppercut, Flowing Water, Hunter's Grasp, Whirlwind Stream | - |
+| Hero Hunter (Monster Form) | Bully: downslam, Hammer Heel on the ground, Crowd Buster and Binding Cloth to keep them down | downslam into Hammer Heel | downslam, Hammer Heel, Crowd Buster, Binding Cloth, Doom Dive | Crowd Buster |
+| Destructive Cyborg | Hybrid: Blitz Shot from range, then Machine Gun Blows into Ignition Burst and Jet Dive | Machine Gun Blows into Ignition Burst | Machine Gun Blows, Ignition Burst, Blitz Shot, Jet Dive | Jet Dive |
+| Deadly Ninja | Hit and run: Shuriken and Flash Strike to get in, Scatter and Whirlwind Kick to keep the string going | Whirlwind Slam: downslam into Whirlwind Kick | Scatter, uppercut, Shuriken, downslam, Whirlwind Kick, Flash Strike | - |
+| Brutal Demon | Heavy hitter: armor through their hits, Grand Slam and Homerun break guards, Foul Ball from range | uppercut into Grand Slam | uppercut, Grand Slam, Foul Ball, Homerun, Beatdown | Grand Slam |
+| Blade Master | Duelist: Pinpoint Cut to get in, Quick Slice between strings, Split Second Counter on their swing | Quick Slice | Quick Slice, Pinpoint Cut, downslam | Atmos Cleave |
+| Wild Psychic | Zoner: Crushing Pull, Stone Coffin and Windstorm from range, Expulsive Push when they get close | Wind Sage: Windstorm Fury and keep punching inside it | Crushing Pull, Windstorm Fury, Stone Coffin, Expulsive Push | Stone Coffin |
+| Martial Artist | Pressure: Vanishing Kick to get in, Bullet Barrage and Head First in the string, Whirlwind Drop on a crowd | downslam into Head First | Bullet Barrage, Head First, downslam, Whirlwind Drop, Vanishing Kick | Whirlwind Drop |
+| Tech Prodigy | Gadgets: Weboom and Plasma Cannon from range, Twin Burst and Trinity Tear in the string | Twin Burst | Twin Burst, downslam, Weboom, Trinity Tear, Plasma Cannon | - |
+| KJ | Combo machine: mini uppercut into Swift Sweep, Ravage and Collateral Ruin; Spiraling Storm on their swing | uppercut into Swift Sweep | uppercut, Swift Sweep, Ravage, Collateral Ruin | Collateral Ruin |
+| Sorcerer | Zoner: Infinity up, Erase and Repulse from range, Attract to pull them into punches | string into Repulse | Attract into Repulse | - |
+
+How a style is used:
+
+- **Main string**: the short, safe string it uses most of the time, when the move it ends on is ready.
+- **After a forward dash lands**: the same kind of string, straight away.
+- **Full combo**: only when the enemy's evasive is down, so they can't escape it.
+- **Way in**: brawlers walk and dash in. Zoners (Wild Psychic, Sorcerer, Tech Prodigy, Destructive Cyborg) shoot on the way. The others open with their gap closer.
+- **A move on cooldown is skipped** and the string carries on.
+
+Reading the fight, for every character:
+
+| Situation | What it uses |
+|---|---|
+| Two or more enemies in reach | The character's crowd move |
+| Their counter is ready | A grab or a shot first: a counter can't catch those |
+| They block | The guard break: an unblockable move, a grab or a downslam |
+| They are down | A move that hits downed targets |
+| They are in a counter stance | Nothing: it waits the stance out |
+| Someone was knocked into a wall and the game offers a wall combo | It takes the wall combo at once |
+| Their swing started out of reach | It waits just outside, then punishes the recovery |
+
+New combo steps in 2.5: the mini uppercut (the 4th M1 with jump held, which launches them for a move) and a side dash in the middle of a combo.
+
+The combos are tested for being valid (every move exists, order is right) and for being played in order. Whether each one is a true combo in the live game depends on ping and timing, and I haven't been able to check that in TSB itself. **Combat → Character styles** switches back to the generic combos.
+
 ## Reading the real game
 
 The script doesn't know TSB's animation ids, so most of what an enemy does arrives as a guess: "something short started" or "something long started". Until version 2.3 every guess was taken as an attack. That is why it circled and didn't punch: it guarded their hit reactions, was pushed out of reach while they flinched, and three of its four tactics waited 6 to 14 studs out.
@@ -279,13 +323,13 @@ Latest results, at 90 ms simulated ping:
 
 | Check | Result |
 |---|---|
-| Brain spec (Luau) | 469 passed, 0 failed |
+| Brain spec (Luau) | 481 passed, 0 failed |
 | Roblox run: normal start on PC | 143 passed, 0 failed |
 | Roblox run: phone, no WindUI, controls fighting back | 48 passed, 0 failed |
 | Roblox run: start-up breaks halfway | 13 passed, 0 failed |
 | Real-game fight scenarios (9) | 52 passed, 0 failed |
 | Normal gauntlet, 12 seeds (the test requires all wins) | 12 of 12 won |
-| Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 10 of 12 won |
+| Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 11 of 12 won |
 | Brutal gauntlet (two bots attack at once, tougher bots) | 0 of 12 won |
 | Brain cost | about 0.45 ms per update in Fengari |
 | Prediction A/B at 150 ms ping, 16 seeds | Bullets hit 78% with prediction on vs 76% off; skills 50.5% vs 47.6% (measured on version 2.2) |
@@ -344,7 +388,7 @@ The breakdown of what hit the punch trap AI found two problems, both now fixed:
 
 Version 2.3 against the old movement and targeting settings (`standoff` on, `directClose` off, `stickyTarget` off), 30 fights: the new defaults won 17, the old settings 13.
 
-On Hard, version 2.4 wins 10 of 12 (2.2 won 9). With 12 seeds, runs swing by about two wins, so that is not a clear gain. Brutal still beats it every time: two bots attacking at once is its weakest spot.
+On Hard, version 2.5 wins 11 of 12 (2.2 won 9). With 12 seeds, runs swing by about two wins, so that is not a clear gain. Brutal still beats it every time: two bots attacking at once is its weakest spot.
 
 The prediction gain is real but small, because the arena's bots move predictably. The arena is a test bed and not the real game: TSB's hitboxes, animation ids and timings differ, so tune the AnimDB and the cooldowns in `Brain.KITS` against the real game.
 

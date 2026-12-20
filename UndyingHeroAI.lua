@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   UNDYING HERO AI  ::  an AI that plays The Strongest Battlegrounds
-  Version 2.4.0-exp   (single-file build)
+  Version 2.5.0-exp   (single-file build)
 ================================================================================
 
   WHAT THIS IS
@@ -24,6 +24,27 @@
     * Or pick it yourself: CHAR button on the panel, or Main tab -> Character.
     * It reads the enemy's tools the same way: it knows their counter before
       they use it and sees their awakening the moment their moves change.
+
+  FIGHTING STYLES (new in 2.5; Main tab shows the one in use)
+    Every character is played its own way (the table Brain.STYLES):
+    * its own combos, taken from the TSB wiki's Combos page and the
+      community techs: a short safe string used most of the time, a string
+      after a forward dash lands, and the full combo when the enemy's
+      evasive is down and they can't escape it. Examples: Hero Hunter does
+      3 M1, mini uppercut, Flowing Water, side dash, Lethal Whirlwind Stream
+      (the "Kyoto"); The Strongest Hero does Consecutive Punches, Shove,
+      side dash, Uppercut, 3 M1, mini uppercut, Normal Punch.
+    * its way in: brawlers walk and dash in, zoners (Wild Psychic, Sorcerer,
+      Tech Prodigy, Destructive Cyborg) shoot on the way, others open with
+      their gap closer.
+    * reading the fight: two or more enemies in reach -> the character's
+      crowd move; their counter is ready -> a grab or a shot first (a
+      counter can't catch those); they block -> the guard break; they are
+      down -> a move that hits downed targets.
+    The label over its head names the technique it is doing.
+    Combat tab -> "Character styles" switches this off (generic combos).
+    Wall combos: when the game offers one (someone knocked into a wall) it
+    takes it at once.
 
   TAKING CONTROL BACK
     Press W, A, S, D or Space yourself (or push a gamepad stick) and the AI
@@ -248,7 +269,7 @@ local Brain = (function()
 --@@BRAIN_BEGIN
 local Brain = {}
 Brain.__index = Brain
-Brain.VERSION = "2.4.0-exp"
+Brain.VERSION = "2.5.0-exp"
 
 local sqrt, abs, floor, exp, log = math.sqrt, math.abs, math.floor, math.exp, math.log
 local cos, sin = math.cos, math.sin
@@ -745,6 +766,95 @@ end
 
 -- Fills in everything a kit leaves out: move keys and defaults, role lists,
 -- approach order and combo routes. Safe to call more than once.
+--------------------------------------------------------------------------------
+-- FIGHTING STYLES: how each character is played. The combos are the sample
+-- combos from the TSB wiki's Combos page and the character techs the
+-- community uses, written in a short notation:
+--   m   an M1                  u   mini uppercut (the 4th M1 with jump held)
+--   J S true downslam: the 3rd M1 with a jump on it, then the slam in the air
+--   s2  move 2 (s2,3 = move 2, or move 3 if 2 is cooling down)
+--   d   forward dash           ds  side dash        w0.3  wait 0.3 s
+-- A move that is on cooldown is skipped and the route carries on.
+--   combo    the full combo, used when their evasive is down (they can't escape it)
+--   bnb      the short safe string used the rest of the time
+--   dash     what follows a forward dash that landed
+--   approach moves tried on the way in, in order (shots from range, gap closers)
+--   crowd    the move for two or more enemies in reach
+--------------------------------------------------------------------------------
+Brain.STYLES = {
+  UndyingHero = { desc = "Brawler with a gun: dash in, downslam into Grave Maker, Point Blank to close, Crossfire on their swing",
+    bnb = "m m J S s1", bnbLabel = "downslam into Grave Maker",
+    dash = "m m J S s1", crowd = 1 },
+  StrongestHero = { desc = "Pure brawler: in their face, Shove and Normal Punch go through a guard",
+    combo = "m m m s2 s3 ds s4 m m m u s1", label = "Consecutive Punches, Shove, Uppercut, Normal Punch",
+    bnb = "m m s2 m s1,4", bnbLabel = "Consecutive Punches into Normal Punch",
+    dash = "m m m s2 s3", approach = {} },
+  HeroHunter = { desc = "Rushdown: mini uppercut into Flowing Water, side dash, Lethal Whirlwind Stream (Kyoto); Prey's Peril on their swing",
+    combo = "m m m u s1 s3 m ds m m m u s2 m m J S", label = "uppercut, Flowing Water, Hunter's Grasp, Whirlwind Stream",
+    bnb = "m m m u s1 ds s2", bnbLabel = "Kyoto: Flowing Water, side dash, Whirlwind Stream",
+    dash = "m m m u s1 ds s2", approach = { 1 } },
+  MonsterForm = { desc = "Bully: downslam, Hammer Heel on the ground, Crowd Buster and Binding Cloth to keep them down",
+    combo = "m m J S s3 s2 s4 m m J S s1 ds d m m m s3", label = "downslam, Hammer Heel, Crowd Buster, Binding Cloth, Doom Dive",
+    bnb = "m m J S s3", bnbLabel = "downslam into Hammer Heel",
+    dash = "m m J S s3 s2", approach = { 2, 1 }, crowd = 2 },
+  DestructiveCyborg = { desc = "Hybrid: Blitz Shot from range, then Machine Gun Blows into Ignition Burst and Jet Dive",
+    combo = "m m m s1 s2 s3 s4", label = "Machine Gun Blows, Ignition Burst, Blitz Shot, Jet Dive",
+    bnb = "m m m s1 s2", bnbLabel = "Machine Gun Blows into Ignition Burst",
+    dash = "m m m s1 s2", approach = { 3, 2, 4 }, crowd = 4 },
+  DeadlyNinja = { desc = "Hit and run: Shuriken and Flash Strike to get in, Scatter and Whirlwind Kick to keep the string going",
+    combo = "m m m s3 m m m u s4 d m m J S s2 m m J S s1", label = "Scatter, uppercut, Shuriken, downslam, Whirlwind Kick, Flash Strike",
+    bnb = "m m J S s2", bnbLabel = "Whirlwind Slam: downslam into Whirlwind Kick",
+    dash = "m m m s3", approach = { 4, 1 } },
+  BrutalDemon = { desc = "Heavy hitter: armor through their hits, Grand Slam and Homerun break guards, Foul Ball from range",
+    combo = "m m m u s3 m m m m s4 d m m m m s1 s2", label = "uppercut, Grand Slam, Foul Ball, Homerun, Beatdown",
+    bnb = "m m m u s3", bnbLabel = "uppercut into Grand Slam",
+    dash = "m m m u s3", approach = { 4, 3, 2 }, crowd = 3 },
+  BladeMaster = { desc = "Duelist: Pinpoint Cut to get in, Quick Slice between strings, Split Second Counter on their swing",
+    combo = "m m m s1 m m m s3 m m J S", label = "Quick Slice, Pinpoint Cut, downslam",
+    bnb = "m m m s1", bnbLabel = "Quick Slice",
+    dash = "m m m s1 m m m s3", approach = { 3 }, crowd = 2 },
+  WildPsychic = { desc = "Zoner: Crushing Pull, Stone Coffin and Windstorm from range, Expulsive Push when they get close",
+    combo = "m m m m s1 s2 w0.3 s3 w0.3 m m m m s4", label = "Crushing Pull, Windstorm Fury, Stone Coffin, Expulsive Push",
+    bnb = "m m m m s2", bnbLabel = "Wind Sage: Windstorm Fury and keep punching inside it",
+    dash = "m m m m s1", approach = { 1, 3, 2 }, crowd = 3 },
+  MartialArtist = { desc = "Pressure: Vanishing Kick to get in, Bullet Barrage and Head First in the string, Whirlwind Drop on a crowd",
+    combo = "m m m s1 s4 m m J S s3 s2", label = "Bullet Barrage, Head First, downslam, Whirlwind Drop, Vanishing Kick",
+    bnb = "m m J S s4", bnbLabel = "downslam into Head First",
+    dash = "m m m s1 s4", approach = { 2 }, crowd = 3 },
+  TechProdigy = { desc = "Gadgets: Weboom and Plasma Cannon from range, Twin Burst and Trinity Tear in the string",
+    combo = "m m m s4 m m J S s1 d m m m m s3 m m J S s2", label = "Twin Burst, downslam, Weboom, Trinity Tear, Plasma Cannon",
+    bnb = "m m m s4", bnbLabel = "Twin Burst",
+    dash = "m m m s4", approach = { 1, 2, 3 } },
+  KJ = { desc = "Combo machine: mini uppercut into Swift Sweep, Ravage and Collateral Ruin; Spiraling Storm on their swing",
+    combo = "m m m u s2 d m m m u s1 ds d m m m u s3", label = "uppercut, Swift Sweep, Ravage, Collateral Ruin",
+    bnb = "m m m u s2", bnbLabel = "uppercut into Swift Sweep",
+    dash = "m m m u s2", approach = {}, crowd = 3 },
+  Sorcerer = { desc = "Zoner: Infinity up, Erase and Repulse from range, Attract to pull them into punches",
+    combo = "m m m s4 m m m m s2", label = "Attract into Repulse",
+    bnb = "m m m m s2", bnbLabel = "string into Repulse",
+    dash = "m m m s4", approach = { 3, 2, 4 } },
+}
+
+local function styleRoute(spec)
+  local steps = {}
+  for tok in string.gmatch(spec, "%S+") do
+    local c = string.sub(tok, 1, 1)
+    if tok == "m" then steps[#steps + 1] = { "m1" }
+    elseif tok == "u" then steps[#steps + 1] = { "upper" }
+    elseif tok == "J" then steps[#steps + 1] = { "m1jump" }
+    elseif tok == "S" then steps[#steps + 1] = { "slam" }
+    elseif tok == "d" then steps[#steps + 1] = { "dash", "front" }
+    elseif tok == "ds" then steps[#steps + 1] = { "dash", "side" }
+    elseif c == "w" then steps[#steps + 1] = { "wait", tonumber(string.sub(tok, 2)) or 0.2 }
+    elseif c == "s" then
+      local st = { "skill" }
+      for n in string.gmatch(string.sub(tok, 2), "%d+") do st[#st + 1] = tonumber(n) end
+      if #st > 1 then steps[#steps + 1] = st end
+    end
+  end
+  return steps
+end
+
 function Brain.prepareKit(kit)
   if type(kit) ~= "table" then return nil end
   if kit._prepared then return kit end
@@ -770,6 +880,20 @@ function Brain.prepareKit(kit)
   kit._rn = rolesOf(kit.moves)
   kit._ra = rolesOf(kit.awakened)
   local rn, ra = kit._rn, kit._ra
+  -- the character's style (Brain.STYLES): its way in. Its combos are installed below.
+  local style = nil
+  for key, k in pairs(Brain.KITS) do
+    if k == kit then style = Brain.STYLES[key] end
+  end
+  kit.style = style
+  kit.routeLabels = {}
+  if style and type(style.approach) == "table" and not kit.approach then
+    local list = {}
+    for i = 1, #style.approach do
+      if kit.moves[style.approach[i]] then list[#list + 1] = style.approach[i] end
+    end
+    kit.approach = list
+  end
   kit.approach = kit.approach or concat(rn.gap, rn.poke)
   kit.approachAwk = kit.approachAwk or concat(ra.gap, ra.poke)
   -- generic routes from the roles; a kit's own routes replace them by name
@@ -817,6 +941,37 @@ function Brain.prepareKit(kit)
   end
   if type(kit.routes) == "table" then
     for name, route in pairs(kit.routes) do r[name] = route end
+  end
+  -- the character's own combos (they replace the generic ones by name)
+  if style then
+    local function ok(steps)
+      -- every move the route names has to exist in this kit
+      for i = 1, #steps do
+        if steps[i][1] == "skill" then
+          for j = 2, #steps[i] do
+            if not kit.moves[steps[i][j]] then return false end
+          end
+        end
+      end
+      return #steps > 0
+    end
+    local function install(name, spec, label)
+      if type(spec) ~= "string" then return end
+      local steps = styleRoute(spec)
+      if kit.noSlam then
+        -- no downslam for this character: the jump and the slam become plain M1s
+        for i = 1, #steps do
+          if steps[i][1] == "m1jump" or steps[i][1] == "slam" then steps[i] = { "m1" } end
+        end
+      end
+      if ok(steps) then
+        r[name] = steps
+        kit.routeLabels[name] = label
+      end
+    end
+    install("dump", style.combo, style.label)
+    install("bnb", style.bnb, style.bnbLabel)
+    install("dashcombo", style.dash, "dash landed: " .. tostring(style.bnbLabel or "punches into a move"))
   end
   kit.routes = r
   kit._prepared = true
@@ -886,6 +1041,7 @@ Brain.DEFAULTS = {
   readCounters = true,     -- a ready counter + a stand-still animation: treat it as a counter stance
   counterWait = 1.2,       -- seconds to stay off someone who may be in a counter stance
   counterFresh = 0.2,      -- our own counter is only thrown this soon after their swing starts
+  useStyle = true,         -- play each character its own way (Brain.STYLES): its combos, way in, crowd move
   standoff = false,        -- true: the old per-tactic waiting distances (circles out of reach)
   directClose = true,      -- inside 12 studs walk straight at them: no strafing, no circling
   readDownslam = true,     -- they jump at our guard mid-string: counter or dodge the downslam
@@ -2046,6 +2202,8 @@ function Brain:_routeFor(me, evasiveUp)
     return "short"
   end
   if cfg.expEnemyModel and not evasiveUp and routes.dump and ready(firstSkill(routes.dump), kit.moves) then return "dump" end
+  -- the character's own short string, when the move it ends on is ready
+  if cfg.useStyle and routes.bnb and ready(firstSkill(routes.bnb), kit.moves) then return "bnb" end
   if cfg.useTechs and kit.twisted and routes.twisted and self:_isReady("front", me) then
     local tw = routes.twisted
     for i = 1, #tw do
@@ -2092,7 +2250,7 @@ function Brain:_runRoute(it, me, tgt, moves, free, now, lat)
     return "abort"
   end
   it._desired = 2.2
-  self:_setState(it, "COMBO", r.name .. " " .. r.i .. "/" .. #r.steps)
+  self:_setState(it, "COMBO", tostring(kit.routeLabels and kit.routeLabels[r.name] or r.name) .. " " .. r.i .. "/" .. #r.steps)
   if not free then return "busy" end
   local st = r.steps[r.i]
   local kind = st[1]
@@ -2164,8 +2322,33 @@ function Brain:_runRoute(it, me, tgt, moves, free, now, lat)
       r.i = r.i + 1
       r.stepT = now
     end
+  elseif kind == "upper" then
+    -- mini uppercut: the 4th M1 with jump held. It launches them for a move.
+    if tgt.blocking and not tgt.stunned and not tgt.ragdolled and not r.intoBlock then
+      self.route = nil
+      return "abort"
+    end
+    if tgt.ragdolled or now < (self.ready.m1string or 0) or tgt._d > kit.m1Range + 1.5 then
+      r.i = r.i + 1
+      r.stepT = now
+    elseif self:_canM1(now) then
+      self:_m1(it, now)
+      it.jump = true
+      it.jumpOrder = "m1first"
+      it.upper = true
+      self.stats.uppercuts = (self.stats.uppercuts or 0) + 1
+      r.i = r.i + 1
+      r.stepT = now
+    end
   elseif kind == "dash" then
-    if cfg.autoDash and self:_isReady("front", me) then
+    if st[2] == "side" then
+      -- a side dash in the middle of a combo (to catch them, or to cancel end lag)
+      if cfg.autoDash and self:_isReady("side", me) then
+        local dd = "left"
+        if self.strafeSign > 0 then dd = "right" end
+        self:_dash(it, dd, "side", cfg.sideDashCooldown)
+      end
+    elseif cfg.autoDash and self:_isReady("front", me) then
       local px, pz = self:_predict(tgt, tgt._m, lat + 0.1)
       it.lookAt = { x = px, y = tgt.pos.y, z = pz }
       self:_dash(it, st[2], "front", cfg.frontDashCooldown)
@@ -2984,19 +3167,57 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
     return
   end
 
+  -- reading the fight: two or more of them in reach of the character's
+  -- crowd move -> use it; their counter is ready -> open with something a
+  -- counter can't catch (a grab or a shot) instead of a punch
+  if free and cfg.useStyle and cfg.useSkills and not me.awakened and kit.style then
+    local cs = kit.style.crowd
+    local cmv = cs and moves[cs]
+    if cmv and self:_isReady(cmv.key, me) then
+      local reach = math.min(cmv.range or 8, 10) + 1
+      local n = 0
+      for i = 1, #foes do
+        local o = foes[i]
+        if o._d <= reach and not o.ragdolled and (o == tgt or self:_hostile(o, now)) then n = n + 1 end
+      end
+      if n >= 2 and self:_useSkill(it, me, cs, moves, tgt.pos.x, tgt.pos.z, "crowd") then
+        self.stats.crowdMoves = (self.stats.crowdMoves or 0) + 1
+        self:_setState(it, "CROWD", cmv.name .. ": " .. n .. " of them in reach")
+        return
+      end
+    end
+    if counterUp and not tgt.stunned and not tgt.recovering and now - (self.counterOpenT or -100) > 4 then
+      for slot = 1, #moves do
+        local mv = moves[slot]
+        if mv and not mv.counter and (mv.grab or mv.projectileSpeed or mv.ranged) and d <= (mv.range or 8)
+           and d >= (mv.minRange or 0) and self:_isReady(mv.key, me) then
+          local px, pz = self:_predict(tgt, m, lat + (mv.windup or 0))
+          if self:_useSkill(it, me, slot, moves, px, pz, "beats a ready counter", true) then
+            self.counterOpenT = now
+            self.stats.counterOpeners = (self.stats.counterOpeners or 0) + 1
+            self:_setState(it, "OPENER", mv.name .. ": their counter is up, and it can't catch this")
+            return
+          end
+        end
+      end
+    end
+  end
+
   if free then
     local r = self:_routeFor(me, evasiveUp)
     local di = self.dashIn
     local dashed = di ~= nil and di.id == tgt.id and now - di.t < 1.2
-    if dashed and not me.awakened and kit.routes.dashcombo then r = "dashcombo" end
+    -- (their evasive is down: the full combo comes first, dash or no dash)
+    if dashed and r ~= "dump" and not me.awakened and kit.routes.dashcombo then r = "dashcombo" end
     self.dashIn = nil
     self:_startRoute(r, tgt, now)
     self:_runRoute(it, me, tgt, moves, free, now, lat)
+    local label = kit.routeLabels and kit.routeLabels[r]
     if r == "dump" then
-      self:_setState(it, "COMBO", "their evasive is down: full dump")
+      self:_setState(it, "COMBO", "their evasive is down: " .. tostring(label or "full combo"))
     elseif r == "dashcombo" then
       self.stats.dashCombos = (self.stats.dashCombos or 0) + 1
-      self:_setState(it, "COMBO", "forward dash landed: punches into a move")
+      self:_setState(it, "COMBO", tostring(label or "forward dash landed: punches into a move"))
     end
     self:_guardIdle(it, me, tgt, now)
     return
@@ -3877,6 +4098,7 @@ local function main()
     NaturalSpeed = 260,                 -- natural camera: fastest turn, degrees per second
     NaturalDeadzone = 10,               -- natural camera: no correction while the target is this close to centre (degrees)
     TurnSpeed = 0,                      -- character turn speed in degrees per second (0 = instant)
+    WallCombo = true,                   -- take a wall combo when the game offers one
     -- friends: players the AI never targets or hits (Friends tab)
     Friends = {},                       -- [username] = true, saved between runs
     ProtectFriends = true,
@@ -5401,6 +5623,13 @@ local function main()
       hum.Jump = true
       -- the key too: TSB reads a held Space for the uppercut / air M1 variants
       Input.tap(K.Jump, 0.12)
+      if useMessages() then
+        local kc = keyCodeOf(K.Jump)
+        if kc then
+          Remote.send({ Goal = "KeyPress", Key = kc })
+          task.delay(it.upper and 0.25 or 0.15, function() Remote.send({ Goal = "KeyRelease", Key = kc }) end)
+        end
+      end
     end
   end
 
@@ -5822,6 +6051,17 @@ local function main()
     applyMovement(it, hum)
     applyFacing(it, hum, root)
     pcall(checkDash, char, root)
+    -- WALL COMBO: when someone is knocked into a wall the game puts a
+    -- "WallCombo" marker on us, and its own client answers a dash press with
+    -- this message. Take it: it's free damage.
+    if Settings.WallCombo and brain.cfg.fightMode and now() - (State.wallComboAt or -10) > 0.6 then
+      local offered = false
+      pcall(function() offered = char:FindFirstChild("WallCombo") ~= nil end)
+      if offered then
+        State.wallComboAt = now()
+        if Remote.send({ Goal = "Wall Combo" }) then State.wallCombos = (State.wallCombos or 0) + 1 end
+      end
+    end
     local push = State.dashPush
     if push then
       local k = (now() - push.t0) / push.dur
@@ -6100,7 +6340,22 @@ local function main()
     if brain.cfg.kit ~= key then
       brain:configure({ kit = key })
       State.awakenedUntil = 0
-      notify("Undying Hero AI", "Playing as " .. kitName(key) .. (why and ("  (" .. why .. ")") or ""))
+      local st = Brain.STYLES[key]
+      notify("Undying Hero AI", "Playing as " .. kitName(key) .. (why and ("  (" .. why .. ")") or "")
+        .. (st and ("\n" .. st.desc) or ""))
+    end
+    if UI.styleInfo then
+      pcall(function()
+        local st = Brain.STYLES[brain.cfg.kit]
+        local k = brain.kit
+        local lines = { st and st.desc or "-" }
+        if k and k.routeLabels then
+          if k.routeLabels.bnb then lines[#lines + 1] = "Main string: " .. k.routeLabels.bnb end
+          if k.routeLabels.dump then lines[#lines + 1] = "Full combo (their evasive is down): " .. k.routeLabels.dump end
+        end
+        if st and st.crowd and k and k.moves[st.crowd] then lines[#lines + 1] = "On a crowd: " .. k.moves[st.crowd].name end
+        UI.styleInfo:SetDesc(table.concat(lines, "\n"))
+      end)
     end
     if Panel then Panel.refresh() end
   end
@@ -6456,6 +6711,7 @@ local function main()
         local cur = Settings.Character == "Auto" and AUTO_CHAR or kitName(Settings.Character)
         if v ~= cur then setCharacter(v) end
       end })
+    UI.styleInfo = Main:Paragraph({ Title = "Fighting style", Desc = (Brain.STYLES[brain.cfg.kit] and Brain.STYLES[brain.cfg.kit].desc) or "-" })
     UI.fightToggle = Main:Toggle({ Title = "Fight Mode", Desc = "Lock onto a target and fight it. Off = defend only",
       Value = brain.cfg.fightMode, Callback = function(v)
         v = v and true or false
@@ -6531,11 +6787,14 @@ local function main()
     Combat:Section({ Title = "Offense" })
     brainToggle(Combat, "Use Moves (1-4)", "Your character's four moves", "useSkills")
     brainToggle(Combat, "Use Awakening (G)", "Awaken when the bar is full", "useUltimate")
+    brainToggle(Combat, "Character styles", "Play each character its own way: its own combos (from the TSB wiki), its way in, its crowd move, a grab or a shot against a ready counter", "useStyle")
     brainToggle(Combat, "Combo Techs", "Twisted dash, extenders and loops", "useTechs")
     brainToggle(Combat, "Walk straight in", "Inside 12 studs go straight at the target: no strafing, no circling", "directClose")
     brainToggle(Combat, "Bait counters first", "Feint in and out for a moment to draw a ready counter before attacking. Looks like hovering: off by default (it stops when it sees the stance instead)", "baitCounters")
     brainToggle(Combat, "Keep-distance tactics", "Old behaviour: wait 6 to 14 studs out for some of the fight. Circles out of reach against real players: off by default", "standoff")
     brainToggle(Combat, "Downslams", "3 M1s, jump, M1: knocks them down and goes through block", "useDownslam")
+    Combat:Toggle({ Title = "Wall combos", Desc = "Take a wall combo whenever the game offers one (someone knocked into a wall)",
+      Value = Settings.WallCombo, Callback = function(v) Settings.WallCombo = v and true or false end })
     brainToggle(Combat, "Curved forward dash", "Forward dashes arc in from the side instead of a straight line", "curveDash")
     brainToggle(Combat, "Side-dash jukes (1v1)", "Side dash in and out of their dash range to bait a whiff (lost in AI-vs-AI tests: off by default)", "juke")
     brainToggle(Combat, "Probe G when the bar can't be read", "Try G every few seconds in combat", "ultBlind")

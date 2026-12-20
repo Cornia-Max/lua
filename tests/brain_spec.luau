@@ -107,7 +107,7 @@ do
   local it = b:update(snap(0.6, me(), { foe(1, 0, -3) }), 0.05)
   check("dump when evasive down", b.route and b.route.name == "dump", b.route and b.route.name)
   check("dump starts with m1", it.m1 == true)
-  local b2 = Brain.new({ seed = 7, expBandit = false })
+  local b2 = Brain.new({ seed = 7, expBandit = false, useStyle = false })     -- (the generic route choice, without the character styles)
   b2:update(snap(0, me(), { foe(1, 0, -3) }), 0.05)
   check("twisted when evasive up", b2.route and b2.route.name == "twisted", b2.route and b2.route.name)
 end
@@ -566,7 +566,7 @@ end
 
 -- 27. downslam: 3 M1s, jump, M1 in the air; and through a block
 do
-  local b = Brain.new({ seed = 75, kit = "StrongestHero", reactChance = 1 })
+  local b = Brain.new({ seed = 75, kit = "StrongestHero", reactChance = 1, useStyle = false })
   local jumped, slammed, route = false, false, nil
   for i = 0, 80 do
     local it = b:update(snap(i * 0.05, me(), { foe(1, 0, -3, { look = { x = 1, z = 0 }, stunned = i > 2 }) }), 0.05)
@@ -1206,6 +1206,83 @@ do
     if r.state == "COUNTER" then thrown = true end
   end
   check("counter still thrown with a 300 ms reaction time", thrown)
+end
+
+
+-- 41. every character fights in its own style
+do
+  local names = { "UndyingHero", "StrongestHero", "HeroHunter", "MonsterForm", "DestructiveCyborg", "DeadlyNinja",
+                  "BrutalDemon", "BladeMaster", "WildPsychic", "MartialArtist", "TechProdigy", "KJ", "Sorcerer" }
+  local okAll, why = true, ""
+  for _, key in ipairs(names) do
+    local k = Brain.prepareKit(Brain.KITS[key])
+    local st = Brain.STYLES[key]
+    if not (st and type(st.desc) == "string" and k.style == st and k.routes.bnb and k.routes.dashcombo and k.routes.dump) then
+      okAll, why = false, key .. " has no style"
+    end
+    for _, rn in ipairs({ "bnb", "dashcombo", "dump" }) do
+      for _, step in ipairs(k.routes[rn] or {}) do
+        if step[1] == "skill" then
+          for j = 2, #step do
+            if not k.moves[step[j]] then okAll, why = false, key .. "." .. rn .. " names a move it doesn't have" end
+          end
+        end
+        if k.noSlam and (step[1] == "m1jump" or step[1] == "slam") then okAll, why = false, key .. " can't downslam" end
+      end
+    end
+  end
+  check("all 13 characters have a style with valid combos", okAll, why)
+  check("styles differ: Hero Hunter's short string is the Kyoto", Brain.KITS.HeroHunter.routeLabels.bnb ~= nil
+    and string.find(Brain.KITS.HeroHunter.routeLabels.bnb, "Kyoto", 1, true) ~= nil)
+  check("zoner opens from range: Wild Psychic tries Crushing Pull first", Brain.KITS.WildPsychic.approach[1] == 1)
+  check("brawler walks in: The Strongest Hero has no ranged opener", #Brain.KITS.StrongestHero.approach == 0)
+
+  -- Hero Hunter on an open target: 3 M1, mini uppercut, Flowing Water, side dash, Lethal Whirlwind Stream
+  local b = Brain.new({ seed = 1101, kit = "HeroHunter", reactChance = 1, reactionTime = 0 })
+  local seq = {}
+  for i = 0, 90 do
+    local it = b:update(snap(i * 0.05, me(), { foe(1, 0, -3, { look = { x = 0, z = 1 }, stunned = true }) }), 0.05)
+    if it.upper then seq[#seq + 1] = "U"
+    elseif it.m1 then seq[#seq + 1] = "m" end
+    if it.skill then seq[#seq + 1] = "s" .. it.skill end
+    if it.dash == "left" or it.dash == "right" then seq[#seq + 1] = "ds" end
+    if #seq >= 7 then break end
+  end
+  local got = table.concat(seq, " ")
+  check("Hero Hunter plays its Kyoto string", string.find(got, "m m m U s1 ds s2", 1, true) == 1, got)
+  check("the state text names the technique", b.kit.routeLabels.bnb ~= nil)
+
+  -- The Strongest Hero, their evasive is down: the full combo, by name
+  local b2 = Brain.new({ seed = 1102, kit = "StrongestHero", reactChance = 1, reactionTime = 0 })
+  b2:update(snap(0, me(), { foe(1, 0, -8, { look = { x = 0, z = 1 } }) }), 0.05)
+  b2.mem[1].cd.evasive = 99
+  b2.lockUntil = 0
+  local r2 = b2:update(snap(0.05, me(), { foe(1, 0, -3, { look = { x = 0, z = 1 }, stunned = true }) }), 0.05)
+  check("evasive down: the full combo", b2.route ~= nil and b2.route.name == "dump", b2.route and b2.route.name)
+  check("the full combo is the wiki one", string.find(r2.reason, "Consecutive Punches", 1, true) ~= nil, r2.reason)
+
+  -- two of them in reach: Martial Artist uses Whirlwind Drop
+  local b3 = Brain.new({ seed = 1103, kit = "MartialArtist", reactChance = 1, reactionTime = 0, flankGuard = false })
+  local r3 = b3:update(snap(0, me(), { foe(1, 0, -4, { look = { x = 0, z = 1 } }), foe(2, 3, -4, { attacking = true, attackKind = "ranged", attackRange = 1, look = { x = 0, z = -1 } }) }), 0.05)
+  check("a crowd in reach: the crowd move", r3.state == "CROWD" and r3.skill == 3, r3.state .. " " .. tostring(r3.skill) .. " " .. r3.reason)
+  -- one of them: no crowd move wasted
+  local b4 = Brain.new({ seed = 1104, kit = "MartialArtist", reactChance = 1, reactionTime = 0 })
+  local r4 = b4:update(snap(0, me(), { foe(1, 0, -4, { look = { x = 0, z = 1 } }) }), 0.05)
+  check("one enemy: no crowd move", r4.state ~= "CROWD", r4.state)
+
+  -- their counter is ready: open with a shot or a grab, not a punch
+  local b5 = Brain.new({ seed = 1105, kit = "TechProdigy", reactChance = 1, reactionTime = 0 })
+  local opener, punchedFirst = nil, false
+  for i = 0, 10 do
+    local it = b5:update(snap(i * 0.05, me(), { foe(1, 0, -5, { kit = "HeroHunter", look = { x = 0, z = 1 } }) }), 0.05)
+    if it.state == "OPENER" then opener = it.skillName; break end
+    if it.m1 then punchedFirst = true; break end
+  end
+  check("counter ready: opens with something a counter can't catch", opener ~= nil and not punchedFirst, tostring(opener))
+  -- the styles can be switched off
+  local b6 = Brain.new({ seed = 1106, kit = "HeroHunter", reactChance = 1, reactionTime = 0, useStyle = false })
+  b6:update(snap(0, me(), { foe(1, 0, -3, { look = { x = 0, z = 1 }, stunned = true }) }), 0.05)
+  check("styles off: generic routes", b6.route ~= nil and b6.route.name ~= "bnb", b6.route and b6.route.name)
 end
 
 print(string.format("brain spec: %d passed, %d failed", passed, failed))
