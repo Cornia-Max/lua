@@ -110,6 +110,18 @@ New combo steps in 2.5: the mini uppercut (the 4th M1 with jump held, which laun
 
 The combos are tested for being valid (every move exists, order is right) and for being played in order. Whether each one is a true combo in the live game depends on ping and timing, and I haven't been able to check that in TSB itself. **Combat → Character styles** switches back to the generic combos.
 
+## Thinking, aiming and learning
+
+New in 2.7, for moves that missed a moving target or came out too late.
+
+- **Aim.** Every punch and move is sent with an aim point, the way the game's own client sends the mouse point. The AI's aim point is where the target will be when the move lands, worked out from their speed and turning, your ping, and the move's windup and travel time. Before 2.7 its messages carried no aim point at all.
+- **Thinking before a move.** In a combo, each move the step allows is weighed: its chance to land at that spot, and what landing it is worth (a finisher more, a guard break into a guard more, a long animation less). It throws the best one. If even the best is unlikely to land on a moving target, it throws none and keeps punching. The label shows it, for example `thinks: Shove 82%, Normal Punch 41% -> Shove`.
+- **Learning the opponent.** Every combo is scored by the health it took off that player. Once it has tried its strings on them, it mostly uses the one that works on them, and still tries the others now and then in case they adapt. The scores last for the session.
+- **Knowing what they are.** From the character they play, it knows whether they are a zoner (it dashes in at once), a guard breaker (it doesn't sit behind its guard) or have a counter (it opens with a grab or a shot).
+- **Faster decisions.** It now decides 60 times a second (was 40).
+
+Limits: the chance to land is an estimate from how the target has been moving, so a sudden change of direction still beats it. Whether the game uses the aim point for every move isn't something I could check in the live game.
+
 ## Reading the real game
 
 The script doesn't know TSB's animation ids, so most of what an enemy does arrives as a guess: "something short started" or "something long started". Until version 2.3 every guess was taken as an attack. That is why it circled and didn't punch: it guarded their hit reactions, was pushed out of reach while they flinched, and three of its four tactics waited 6 to 14 studs out.
@@ -337,11 +349,11 @@ Latest results, at 90 ms simulated ping:
 
 | Check | Result |
 |---|---|
-| Brain spec (Luau) | 498 passed, 0 failed |
+| Brain spec (Luau) | 510 passed, 0 failed |
 | Roblox run: normal start on PC | 143 passed, 0 failed |
 | Roblox run: phone, no WindUI, controls fighting back | 48 passed, 0 failed |
 | Roblox run: start-up breaks halfway | 13 passed, 0 failed |
-| Real-game fight scenarios (9) | 61 passed, 0 failed |
+| Real-game fight scenarios (9) | 62 passed, 0 failed |
 | Normal gauntlet, 12 seeds (the test requires all wins) | 12 of 12 won |
 | Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 11 of 12 won |
 | Brutal gauntlet (two bots attack at once, tougher bots) | 0 of 12 won |

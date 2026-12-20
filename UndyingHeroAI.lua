@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   UNDYING HERO AI  ::  an AI that plays The Strongest Battlegrounds
-  Version 2.6.1-exp   (single-file build)
+  Version 2.7.0-exp   (single-file build)
 ================================================================================
 
   WHAT THIS IS
@@ -45,6 +45,25 @@
     Combat tab -> "Character styles" switches this off (generic combos).
     Wall combos: when the game offers one (someone knocked into a wall) it
     takes it at once.
+
+  THINKING, AIMING, LEARNING (new in 2.7)
+    * Aim: every punch and move is sent with an aim point, the way the game's
+      own client sends the mouse point. Ours is where the target will be when
+      the move lands (their speed and turning, your ping, the move's windup
+      and travel time), not where they are now.
+    * Thinking: before a move in a combo, each move that step allows is
+      weighed: its chance to land at that spot, and what landing it is worth
+      (a finisher more, a guard break into a guard more, a long animation
+      less). It throws the best one; if even the best is unlikely to land on
+      a moving target, it throws none and keeps punching. The label shows it:
+      "thinks: Shove 82%, Normal Punch 41% -> Shove".
+    * Learning: every combo is scored by the health it took off that player.
+      Once it has tried its strings on them, it mostly uses the one that
+      works on them, and still tries the others now and then.
+    * Knowing the opponent: from the character they play it knows whether
+      they are a zoner (it dashes in at once), a guard breaker (it doesn't sit
+      behind its guard), or have a counter (it opens with a grab or a shot).
+    Combat tab: "Think before a move", "Learn the opponent".
 
   TAKING CONTROL BACK
     Press W, A, S, D or Space yourself (or push a gamepad stick) and the AI
@@ -289,7 +308,7 @@ local Brain = (function()
 --@@BRAIN_BEGIN
 local Brain = {}
 Brain.__index = Brain
-Brain.VERSION = "2.6.1-exp"
+Brain.VERSION = "2.7.0-exp"
 
 local sqrt, abs, floor, exp, log = math.sqrt, math.abs, math.floor, math.exp, math.log
 local cos, sin = math.cos, math.sin
@@ -1062,6 +1081,10 @@ Brain.DEFAULTS = {
   counterWait = 1.2,       -- seconds to stay off someone who may be in a counter stance
   counterFresh = 0.2,      -- our own counter is only thrown this soon after their swing starts
   useStyle = true,         -- play each character its own way (Brain.STYLES): its combos, way in, crowd move
+  think = true,            -- weigh each move's chance to land where they'll be, throw the best or none
+  thinkMin = 0.15,         -- a move less likely than this to land is held (half that into an opening).
+                           -- 0.35 held too many: in the arena it could no longer finish fights
+  learnRoutes = true,      -- per opponent: favour the combos that have taken the most health off them
   dodgeUnblockable = true, -- a move a guard doesn't stop (grab, unblockable): dash out instead of blocking
   standoff = false,        -- true: the old per-tactic waiting distances (circles out of reach)
   directClose = true,      -- inside 12 studs walk straight at them: no strafing, no circling
@@ -1127,6 +1150,7 @@ function Brain:reset()
   self.buffed = false      -- a toggle move (Infinity) is on
   self.evasiveTry = nil    -- last ragdoll-cancel press, until we're seen standing
   self.hazards = {}
+  self.routeBook = self.routeBook or {}     -- what has worked on each opponent (kept across resets)
   self.nextJuke = 0
   self.stats = { m1 = 0, dash = 0, block = 0, counter = 0, skill = 0, ult = 0, evasive = 0,
                  predictedShots = 0, gatedSkips = 0, baits = 0, dumps = 0, anticipations = 0,
@@ -2170,6 +2194,98 @@ function Brain:_useSkill(it, me, slot, moves, aimX, aimZ, why, force)
   return true
 end
 
+-- THINKING AHEAD. Before a move is thrown, each move the moment allows is
+-- weighed: where will they be when it lands (their speed and turning, our
+-- ping, the move's windup and travel time), how likely is it to hit them
+-- there, and what is that worth right now. Returns chance, aim x, aim z, worth.
+function Brain:_weigh(me, tgt, mv, lat)
+  local m = tgt._m
+  local base = lat + self.cfg.extraLead + (mv.windup or 0)
+  local px, pz, sg
+  if mv.projectileSpeed then
+    px, pz, sg = self:_intercept(tgt, m, me, base, mv.projectileSpeed, 0)
+  elseif mv.chargeSpeed then
+    px, pz, sg = self:_intercept(tgt, m, me, base, mv.chargeSpeed, 3)
+  else
+    px, pz, sg = self:_predict(tgt, m, base)
+  end
+  local dist = hyp(px - me.pos.x, pz - me.pos.z)
+  local p
+  if tgt.ragdolled then
+    p = mv.hitsRagdoll and 0.95 or 0.08          -- most moves pass over a downed body
+  elseif tgt.stunned then
+    p = 0.95                                      -- they can't move out of it
+    if dist > (mv.range or 8) + 1 then p = 0.2 end
+  elseif mv.projectileSpeed then
+    p = phi(2.2 / math.max(sg, 0.2)) * phi(((mv.range or 20) - dist) / math.max(sg, 0.2))
+  else
+    p = self:_pHit(me, px, pz, sg, mv.range or 8)
+  end
+  if tgt.blocking and not tgt.stunned and not (mv.unblockable or mv.breaksGuard or mv.grab) then p = p * 0.15 end
+  if tgt.countering and not (mv.grab or mv.projectileSpeed or mv.ranged) then p = p * 0.05 end
+  -- what landing it is worth: a finisher more, a guard break into a guard
+  -- more, a long animation less (it is time we can't punch or block)
+  local worth = 1
+  if mv.fin then worth = worth + 0.3 end
+  if tgt.blocking and (mv.unblockable or mv.breaksGuard or mv.grab) then worth = worth + 0.6 end
+  if mv.execute and tgt.hp and tgt.hp <= 18 then worth = worth + 0.8 end
+  worth = worth - math.min((mv.lock or 1), 3) * 0.08
+  return p, px, pz, worth
+end
+
+-- Of the moves a combo step allows, the one worth most right now, or none
+-- when even the best is unlikely to land. Leaves what it weighed in
+-- self.thought for the label.
+function Brain:_think(me, tgt, moves, slots, lat, open)
+  local best, bestV, bestP, bx, bz = nil, -1, 0, nil, nil
+  local notes = {}
+  for j = 1, #slots do
+    local mv = moves[slots[j]]
+    if mv then
+      local p, px, pz, worth = self:_weigh(me, tgt, mv, lat)
+      notes[#notes + 1] = mv.name .. " " .. floor(p * 100 + 0.5) .. "%"
+      if p * worth > bestV then best, bestV, bestP, bx, bz = slots[j], p * worth, p, px, pz end
+    end
+  end
+  if best == nil then return nil end
+  local need = self.cfg.thinkMin or 0.15
+  if open then need = need * 0.5 end        -- into an opening: take a little more risk
+  self.thought = { t = self.now, text = table.concat(notes, ", ") }
+  self.stats.thoughts = (self.stats.thoughts or 0) + 1
+  if bestP < need then
+    self.thought.text = self.thought.text .. ": none likely to land, punching instead"
+    self.stats.heldMoves = (self.stats.heldMoves or 0) + 1
+    return nil
+  end
+  if #notes > 1 then self.thought.text = self.thought.text .. " -> " .. moves[best].name end
+  return best, bx, bz
+end
+
+-- What kind of opponent this is, from the character they play (their moves
+-- are known from the kits): a zoner shoots, a grappler grabs and breaks
+-- guards, a counter user waits for our punch.
+function Brain:_traits(o)
+  local m = o._m
+  if not m or not o._kit then return nil end
+  if m.traits and m.traitsKit == o._kit then return m.traits end
+  local shots, breaks, gaps, counter = 0, 0, 0, false
+  local list = o._kit.moves or {}
+  for i = 1, #list do
+    local mv = list[i]
+    if mv.projectileSpeed or mv.ranged or mv.poke then shots = shots + 1 end
+    if mv.grab or mv.unblockable then breaks = breaks + 1 end
+    if mv.gap then gaps = gaps + 1 end
+    if mv.counter then counter = true end
+  end
+  local tr = { zoner = shots >= 2, grappler = breaks >= 2, rusher = gaps >= 2, counter = counter }
+  local kind = "brawler"
+  if tr.zoner then kind = "zoner" elseif tr.grappler then kind = "guard breaker" elseif tr.rusher then kind = "rusher" end
+  if tr.counter then kind = kind .. " with a counter" end
+  tr.kind = kind
+  m.traits, m.traitsKit = tr, o._kit
+  return tr
+end
+
 -- Gate a committal move on hit probability (experimental). Returns ok, x, z, p.
 function Brain:_gate(me, tgt, mv, lat)
   local m = tgt._m
@@ -2234,8 +2350,36 @@ function Brain:_routeFor(me, evasiveUp)
     return "short"
   end
   if cfg.expEnemyModel and not evasiveUp and routes.dump and ready(firstSkill(routes.dump), kit.moves) then return "dump" end
-  -- the character's own short string, when the move it ends on is ready
-  if cfg.useStyle and routes.bnb and ready(firstSkill(routes.bnb), kit.moves) then return "bnb" end
+  -- Which string? The ones available now, in the style's order; once each has
+  -- been tried on this opponent, mostly the one that has taken the most
+  -- health off them, with the odd try of the others in case they adapt.
+  local options = {}
+  if cfg.useStyle and routes.bnb and ready(firstSkill(routes.bnb), kit.moves) then options[#options + 1] = "bnb" end
+  if cfg.useTechs and kit.twisted and routes.twisted and self:_isReady("front", me) then
+    local tw = routes.twisted
+    for i = 1, #tw do
+      if tw[i][1] == "skill" and ready(tw[i], kit.moves) then options[#options + 1] = "twisted"; break end
+    end
+  end
+  if cfg.useDownslam and routes.slam and ready(firstSkill(routes.slam), kit.moves) then options[#options + 1] = "slam" end
+  if cfg.learnRoutes and #options >= 2 and self._tgt then
+    local book = self.routeBook[tostring(self._tgt.class or self._tgt.name or self._tgt.id)] or {}
+    local total = 0
+    for i = 1, #options do
+      local e = book[options[i]]
+      if not e or e.n == 0 then return options[i] end      -- not tried on them yet
+      total = total + e.n
+    end
+    local bestN, bestV = options[1], -HUGE
+    for i = 1, #options do
+      local e = book[options[i]]
+      local v = e.dmg + 4 * sqrt(log(total + 1) / e.n)
+      if v > bestV then bestN, bestV = options[i], v end
+    end
+    self.stats.learnedPicks = (self.stats.learnedPicks or 0) + 1
+    return bestN
+  end
+  if options[1] then return options[1] end
   if cfg.useTechs and kit.twisted and routes.twisted and self:_isReady("front", me) then
     local tw = routes.twisted
     for i = 1, #tw do
@@ -2247,7 +2391,34 @@ function Brain:_routeFor(me, evasiveUp)
   return "short"
 end
 
+-- LEARNING THE OPPONENT. Every combo is scored by the health it took off
+-- them, per opponent. Routes that keep landing on this player are chosen
+-- more; ones they keep escaping, less. That becomes the AI's own style
+-- against them.
+function Brain:_scoreRoute(tgt)
+  local rec = self.routeRec
+  if not rec then return end
+  self.routeRec = nil
+  if not tgt or tgt.id ~= rec.id or tgt.hp == nil or rec.hp == nil then return end
+  local dealt = clamp(rec.hp - tgt.hp, 0, 60)
+  local key = tostring(tgt.class or tgt.name or tgt.id)
+  local book = self.routeBook[key]
+  if not book then
+    book = {}
+    self.routeBook[key] = book
+  end
+  local e = book[rec.name]
+  if not e then
+    e = { n = 0, dmg = 0 }
+    book[rec.name] = e
+  end
+  e.n = e.n + 1
+  e.dmg = e.dmg + (dealt - e.dmg) / math.min(e.n, 6)      -- a running average that keeps adapting
+end
+
 function Brain:_startRoute(name, tgt, now)
+  self:_scoreRoute(tgt)
+  self.routeRec = { name = name, id = tgt.id, hp = tgt.hp, t = now }
   local steps = self.kit.routes[name] or self.kit.routes.short
   self.route = { name = name, steps = steps, i = 1, t = now, id = tgt.id, stepT = now,
                  intoBlock = name == "slambreak" }   -- M1s into a guard on purpose: the slam breaks it
@@ -2392,16 +2563,23 @@ function Brain:_runRoute(it, me, tgt, moves, free, now, lat)
     -- in endlag), an unblockable into a guard, or a move with its own i-frames
     local open = tgt.stunned or tgt.ragdolled or tgt.recovering
     local slot = nil
+    local allowed = {}
     for j = 2, #st do
       local mv = moves[st[j]]
-      if not slot and mv and cfg.useSkills and self:_isReady(mv.key, me) and tgt._d <= mv.range + 1
+      if mv and cfg.useSkills and self:_isReady(mv.key, me) and tgt._d <= mv.range + 1
          and (open or mv.iframes or (tgt.blocking and (mv.unblockable or mv.breaksGuard)) or not cfg.tradeCheck) then
-        slot = st[j]
+        if not slot then slot = st[j] end
+        allowed[#allowed + 1] = st[j]
       end
+    end
+    local px, pz = nil, nil
+    if slot and cfg.think then
+      -- weigh the ones allowed: the best one, aimed where they'll be, or none
+      slot, px, pz = self:_think(me, tgt, moves, allowed, lat, open)
     end
     if slot then
       local mv = moves[slot]
-      local px, pz = self:_predict(tgt, tgt._m, lat + (mv.windup or 0))
+      if not px then px, pz = self:_predict(tgt, tgt._m, lat + (mv.windup or 0)) end
       self:_useSkill(it, me, slot, moves, px, pz, r.name)
     end
     r.i = r.i + 1
@@ -2656,7 +2834,11 @@ function Brain:_defend(it, me, foes, threat, free, now, lat)
   end
   if cfg.autoBlock and (free or self.blocking) then
     -- turtle breaker: swarmed for too long -> clear space with an AoE
-    if self.blocking and now - self.blockStart > (cfg.maxBlock or 1.2) and free then
+    -- (someone whose character grabs and breaks guards: don't sit behind the guard)
+    local maxBlock = cfg.maxBlock or 1.2
+    local gtr = cfg.think and threat.src and threat.src._kit and self:_traits(threat.src) or nil
+    if gtr and gtr.grappler then maxBlock = math.min(maxBlock, 0.6) end
+    if self.blocking and now - self.blockStart > maxBlock and free then
       local near = 0
       for i = 1, #foes do if foes[i]._d < 7 then near = near + 1 end end
       local bSlot = nil
@@ -2962,6 +3144,9 @@ function Brain:_approach(it, me, tgt, free, now, lat, moves, tactic)
   local impatient = now - so.t > (cfg.patience or 1.5)
   if impatient and it._desired > 2.2 then it._desired = 2.2 end
   local aggr = tactic.aggr * cfg.aggression
+  -- a zoner wants us at range: get in at once (dash as soon as it is up)
+  local tr = cfg.think and self:_traits(tgt) or nil
+  if tr and tr.zoner then aggr = 1 end
   -- a step or two from punching range: walk in and punch. A slow move here
   -- loses to their quicker M1 or forward dash.
   local close = d <= self.kit.m1Range + 3 and not tgt.recovering and not tgt.stunned
@@ -3866,6 +4051,12 @@ function Brain:update(snap, dt)
   return self:_finish(it, me, foes, tgt, snap, now)
 end
 
+-- a combo that has ended (nothing running for a moment) is scored
+function Brain:_scoreRouteIdle(tgt, now)
+  local rec = self.routeRec
+  if rec and self.route == nil and now - rec.t > 1.5 then self:_scoreRoute(tgt) end
+end
+
 function Brain:_finish(it, me, foes, tgt, snap, now)
   -- never stand in punching range doing nothing: free, nothing pressed for
   -- half a second, target standing there -> punch
@@ -3924,7 +4115,11 @@ function Brain:_finish(it, me, foes, tgt, snap, now)
     elseif tgt.action == "dash" then sees = "dashing"
     elseif tgt.awakened then sees = "awakened" end
     dbg.sees = sees
+    local tr = cfg.think and self:_traits(tgt) or nil
+    if tr then dbg.matchup = tr.kind end
   end
+  if self.thought and now - self.thought.t < 1.2 then dbg.thinks = self.thought.text end
+  self:_scoreRouteIdle(tgt, now)
   if tgt then
     dbg.dist = tgt._d
     local pAtk, beat = self:_anticipate(tgt._m)
@@ -4166,7 +4361,7 @@ local function main()
     M1AutoFix = true,                   -- presses that never start an animation: try the next M1 method
     HighlightTarget = true,
     Overlay = true,
-    BrainHz = 40,
+    BrainHz = 60,
     AnimLogger = false,
     ConfirmMoves = true,                -- experimental: refund presses that never became a move
     ReadHotbar = true,                  -- read the move cooldowns off TSB's hotbar
@@ -4386,6 +4581,13 @@ local function main()
   function Remote.send(msg)
     local r = Remote.get()
     if not r then return false end
+    -- The game's client sends the mouse point with every click, key press and
+    -- move: that is where a move is aimed. Ours is where the target will be.
+    local aim = State.aim
+    if aim and msg.MousePos == nil and (msg.Goal == "LeftClick" or msg.Goal == "KeyPress" or msg.Goal == "Console Move")
+       and now() - aim.t < 0.5 then
+      pcall(function() msg.MousePos = CFrame.new(aim.x, aim.y, aim.z) end)
+    end
     State.msgSent = (State.msgSent or 0) + 1
     return (pcall(function() r:FireServer(msg) end))
   end
@@ -6151,6 +6353,7 @@ local function main()
       local txt = "AI: " .. tostring(it.state) .. "\n" .. tostring(it.reason or "")
       local dbg = it.debug
       if dbg and dbg.sees and dbg.sees ~= "-" then txt = txt .. "\nsees: " .. tostring(dbg.sees) end
+      if dbg and dbg.thinks then txt = txt .. "\nthinks: " .. tostring(dbg.thinks) end
       if dbg and (dbg.around or 0) > 1 then
         txt = txt .. "\n" .. tostring(dbg.around) .. " around"
         if (dbg.behind or 0) > 0 then txt = txt .. ", " .. tostring(dbg.behind) .. " behind" end
@@ -6182,6 +6385,9 @@ local function main()
       }
       snap.projectiles, snap.hazards = scanProjectiles(root.Position, char)
       local ok, it = pcall(brain.update, brain, snap, dt)
+      if ok and it and it.lookAt and finite(it.lookAt.x) and finite(it.lookAt.z) then
+        State.aim = { x = it.lookAt.x, y = (finite(it.lookAt.y or 0) and it.lookAt.y) or root.Position.Y, z = it.lookAt.z, t = t }
+      end
       if ok and it then
         State.intent = it
         State.targetModel = it.targetId and byId[it.targetId] or nil
@@ -6986,6 +7192,8 @@ local function main()
     Combat:Section({ Title = "Offense" })
     brainToggle(Combat, "Use Moves (1-4)", "Your character's four moves", "useSkills")
     brainToggle(Combat, "Use Awakening (G)", "Awaken when the bar is full", "useUltimate")
+    brainToggle(Combat, "Think before a move", "Weigh each move's chance to land where the target will be (their speed, your ping, the move's windup); throw the best one, or none and keep punching", "think")
+    brainToggle(Combat, "Learn the opponent", "Keep score of which combos take health off this player and favour those", "learnRoutes")
     brainToggle(Combat, "Character styles", "Play each character its own way: its own combos (from the TSB wiki), its way in, its crowd move, a grab or a shot against a ready counter", "useStyle")
     brainToggle(Combat, "Combo Techs", "Twisted dash, extenders and loops", "useTechs")
     brainToggle(Combat, "Walk straight in", "Inside 12 studs go straight at the target: no strafing, no circling", "directClose")

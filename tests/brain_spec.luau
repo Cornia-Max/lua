@@ -1387,5 +1387,80 @@ do
   check("walks out of an unblockable move without hopping", r3.jump ~= true and r3.move.z > 0.5, tostring(r3.jump))
 end
 
+
+-- 45. thinking before a move, learning the opponent, knowing what they are
+do
+  -- a move's chance to land: high on someone who can't move, low on someone running across at its edge
+  local b = Brain.new({ seed = 1501, kit = "StrongestHero", reactChance = 1, reactionTime = 0 })
+  local function seen(extra, x, z)
+    local f = foe(1, x or 0, z or -5, extra)
+    for i = 0, 6 do
+      local fx = (x or 0) + ((extra and extra.vel and extra.vel.x) or 0) * i * 0.05
+      local g = foe(1, fx, z or -5, extra)
+      b:update(snap(i * 0.05, me(), { g }), 0.05)
+      f = g
+    end
+    return b._tgt
+  end
+  local np = b.kit.moves[1]                 -- Normal Punch: 0.55 s windup, range 7
+  local still = seen({ stunned = true, look = { x = 0, z = 1 } })
+  local pStill = b:_weigh(me(), still, np, 0.1)
+  local b2 = Brain.new({ seed = 1502, kit = "StrongestHero", reactChance = 1, reactionTime = 0 })
+  b = b2
+  local runner = seen({ vel = v(18, 0, 0), look = { x = 1, z = 0 } }, 0, -6)
+  local pRun = b2:_weigh(me(), runner, np, 0.1)
+  check("a stunned target: the move will land", pStill > 0.9, pStill)
+  check("someone running across at its edge: it probably won't", pRun < 0.35, pRun)
+  -- thinking: of two moves, the likelier one; none when even the best won't land
+  local pick = b2:_think(me(), runner, b2.kit.moves, { 1, 2 }, 0.1, false)
+  check("holds its moves on a target they won't reach", pick == nil and b2.thought ~= nil
+    and string.find(b2.thought.text, "punching instead", 1, true) ~= nil, b2.thought and b2.thought.text)
+  local b3 = Brain.new({ seed = 1503, kit = "StrongestHero", reactChance = 1, reactionTime = 0 })
+  b = b3
+  local near = seen({ stunned = true, look = { x = 0, z = 1 } }, 0, -4)
+  local pick3, ax, az = b3:_think(me(), near, b3.kit.moves, { 1, 2 }, 0.1, true)
+  check("picks a move into an opening, with an aim point", pick3 ~= nil and ax ~= nil and az ~= nil)
+  check("says what it weighed", string.find(b3.thought.text, "Normal Punch", 1, true) ~= nil
+    and string.find(b3.thought.text, "%%", 1) ~= nil, b3.thought.text)
+  -- in a real update: an aimed move goes where they will be, not where they are
+  local b4 = Brain.new({ seed = 1504, kit = "StrongestHero", reactChance = 1, reactionTime = 0, useStyle = false })
+  local aimX = nil
+  for i = 0, 60 do
+    local x = -3 + i * 0.05 * 4          -- drifting right at 4 studs/s, stunned (in a combo)
+    local it = b4:update(snap(i * 0.05, me(), { foe(1, x, -3, { vel = v(4, 0, 0), stunned = true, look = { x = 0, z = 1 } }) }), 0.05)
+    if it.skill and it.lookAt then aimX = it.lookAt.x - x; break end
+  end
+  check("a move is aimed ahead of a moving target", aimX ~= nil and aimX > 0.1, aimX)
+
+  -- learning: the combo that has hurt this opponent is chosen over the one that hasn't
+  local b5 = Brain.new({ seed = 1505, kit = "StrongestHero", reactChance = 1, reactionTime = 0 })
+  b5:update(snap(0, me(), { foe(1, 0, -9) }), 0.05)
+  local first = b5:_routeFor(me(), true)
+  check("untried on them: starts with the character's main string", first == "bnb", first)
+  b5.routeBook["bot"] = { bnb = { n = 4, dmg = 1 }, slam = { n = 4, dmg = 14 } }
+  local learned = b5:_routeFor(me(), true)
+  check("after scoring: the one that takes health off them", learned == "slam", learned)
+  -- a combo is scored by the health it took
+  local b6 = Brain.new({ seed = 1506, kit = "StrongestHero", reactChance = 1, reactionTime = 0, useSkills = false })
+  local hp = 100
+  for i = 0, 80 do
+    if i > 4 and i % 8 == 0 then hp = hp - 3 end
+    b6:update(snap(i * 0.05, me(), { foe(1, 0, -3, { hp = hp, look = { x = 0, z = 1 } }) }), 0.05)
+  end
+  local book = b6.routeBook["bot"]
+  local any = false
+  for _, e in pairs(book or {}) do if e.n >= 1 and e.dmg > 0 then any = true end end
+  check("combos are scored by the damage they did", any)
+
+  -- knowing what they are
+  local b7 = Brain.new({ seed = 1507, reactChance = 1, reactionTime = 0 })
+  local r7 = b7:update(snap(0, me(), { foe(1, 0, -20, { kit = "WildPsychic" }) }), 0.05)
+  check("Wild Psychic is read as a zoner", r7.debug.matchup ~= nil and string.find(r7.debug.matchup, "zoner", 1, true) ~= nil, r7.debug.matchup)
+  local b8 = Brain.new({ seed = 1508, reactChance = 1, reactionTime = 0 })
+  local r8 = b8:update(snap(0, me(), { foe(1, 0, -20, { kit = "KJ" }) }), 0.05)
+  check("KJ is read as having a counter", string.find(tostring(r8.debug.matchup), "counter", 1, true) ~= nil, r8.debug.matchup)
+  check("thinking can be switched off", Brain.new({ think = false }).cfg.think == false)
+end
+
 print(string.format("brain spec: %d passed, %d failed", passed, failed))
 if failed > 0 then error("brain spec failed") end

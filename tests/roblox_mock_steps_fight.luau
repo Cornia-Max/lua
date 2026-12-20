@@ -131,7 +131,7 @@ elseif SCEN == "messages" then
   end
   local enemyChar, enemyRoot, enemyHum, enemyAnimator = addPlayer("Rival", Vector3.new(0, 3, -30))
   local seen, landed, releases, blocks, blockUps, moves, dashMsgs = 0, 0, 0, 0, 0, 0, 0
-  local lastPunch, thrownAway = -10, 0
+  local lastPunch, thrownAway, aimed = -10, 0, 0
   local lastHit = -10
   local function flat()
     local d = enemyRoot.Position - MyRoot.Position
@@ -140,6 +140,7 @@ elseif SCEN == "messages" then
   local function world()
     for i = seen + 1, #msgs do
       local m = msgs[i]
+      if (m.Goal == "LeftClick" or m.Goal == "Console Move") and m.MousePos ~= nil then aimed = aimed + 1 end
       if m.Goal == "LeftClick" and m.Mobile == true then
         lastPunch = MockTime
         -- the game punches: our own M1 animation plays, and it lands if they're in reach
@@ -221,6 +222,7 @@ elseif SCEN == "messages" then
     landed, releases, blocks, blockUps, moves, dashMsgs, tostring(api.Settings.DashMethod), mouse1 - mouse0))
   check("punches go out as the game's own punch message and land", landed >= 8, landed)
   check("every punch is released", releases >= landed, releases)
+  check("punches and moves carry an aim point", aimed >= landed, aimed)
   check("no screen click is used for punching", mouse1 - mouse0 == 0, mouse1 - mouse0)
   check("guards with the block message", blocks >= 1, blocks)
   check("the guard really comes up (the game says so)", (api.State.blocksConfirmed or 0) >= 1, api.State.blocksConfirmed)
