@@ -550,7 +550,7 @@ do
   -- a plain run at us is not a dash
   local b3 = Brain.new({ seed = 73, reactChance = 1, reactionTime = 0 })
   local it3 = b3:update(snap(0, me(), { foe(1, 0, -15, { vel = v(0, 0, 20) }) }), 0.05)
-  check("a run is not read as a dash", it3.dash == nil and it3.block ~= true, it3.state)
+  check("a run is not read as a dash", it3.dash ~= "left" and it3.dash ~= "right" and it3.block ~= true, it3.state)
 end
 
 -- 26. punch first: two steps away it walks in instead of a slow move
@@ -688,7 +688,7 @@ end
 do
   local b = Brain.new({ seed = 93, reactChance = 1, reactionTime = 0 })
   local tgt = foe(1, 0, -4)
-  local behind = foe(2, 0, 6)
+  local behind = foe(2, 0, 6, { vel = v(0, 0, -12) })
   local it = b:update(snap(0, me(), { tgt, behind }), 0.05)
   check("flanked: repositions", it.state == "REPOSITION", it.state)
   check("flanked: no M1 into it", not it.m1)
@@ -699,8 +699,13 @@ do
   local it2 = b2:update(snap(0, me(), { foe(1, 0, -4), foe(2, 3, -7) }), 0.05)
   check("both in front: no repositioning", it2.state ~= "REPOSITION", it2.state)
   local b3 = Brain.new({ seed = 95, reactChance = 1, reactionTime = 0, flankGuard = false })
-  local it3 = b3:update(snap(0, me(), { foe(1, 0, -4), foe(2, 0, 6) }), 0.05)
+  local it3 = b3:update(snap(0, me(), { foe(1, 0, -4), foe(2, 0, 6, { vel = v(0, 0, -12) }) }), 0.05)
   check("switch off: no repositioning", it3.state ~= "REPOSITION", it3.state)
+  -- someone just standing behind us watching is not a flanker
+  local b4 = Brain.new({ seed = 96, reactChance = 1, reactionTime = 0 })
+  local it4 = b4:update(snap(0, me(), { foe(1, 0, -4), foe(2, 0, 6) }), 0.05)
+  check("a bystander behind us: no repositioning", it4.state ~= "REPOSITION", it4.state)
+  check("a bystander behind us: still punches", it4.m1 == true, it4.state)
 end
 
 -- a tiny walker: moves "me" by the intent so approach logic can close in
@@ -816,6 +821,219 @@ do
   local b2 = Brain.new({ seed = 503, kit = "StrongestHero", reactChance = 1, reactionTime = 0, punchTrap = true })
   b2:update(snap(0, me(), { foe(1, 0, -3, { look = { x = 0, z = 1 } }) }), 0.05)
   check("trap picks the bridge when an extender is ready", b2.route and b2.route.name == "trapext", b2.route and b2.route.name)
+end
+
+
+-- 36. real-game reading: the host can't name the animations it sees
+-- (actionSure = false, actionT = when it started)
+do
+  local function guess(id, x, z, t0, act, extra)
+    local e = { action = act or "m1", attacking = true, attackKind = "melee", attackRange = 6,
+                actionT = t0, actionSure = false, look = { x = 0, z = 1 } }
+    if extra then for k, val in pairs(extra) do e[k] = val end end
+    return foe(id, x, z, e)
+  end
+  -- (a) our punch lands and they flinch: the flinch is not an attack
+  local b = Brain.new({ seed = 601, reactChance = 1, reactionTime = 0, useSkills = false })
+  local it = b:update(snap(0, me(), { foe(1, 0, -3, { look = { x = 0, z = 1 } }) }), 0.05)
+  check("opens with an M1 in reach", it.m1 == true, it.state)
+  local blocked, m1s = 0, 1
+  local hp, counted = 100, -1
+  for i = 1, 30 do
+    local t = i * 0.05
+    -- each punch that lands takes health and starts a flinch 0.15 s later
+    local last = b.lastM1
+    if t - last >= 0.15 and counted ~= last then hp = hp - 3; counted = last end
+    local f = foe(1, 0, -3, { look = { x = 0, z = 1 }, hp = hp })
+    if t - last >= 0.15 and t - last < 0.5 then
+      f = guess(1, 0, -3, last + 0.15, "m1", { hp = hp })
+    end
+    local r = b:update(snap(t, me(), { f }, { guessing = true }), 0.05)
+    if r.block then blocked = blocked + 1 end
+    if r.m1 then m1s = m1s + 1 end
+  end
+  check("their hit reaction is not guarded", blocked <= 12, blocked)
+  check("keeps the string going through their flinches", m1s >= 4, m1s)
+  check("flinches counted as reactions", (b.stats.reactsRead or 0) >= 3, b.stats.reactsRead)
+  check("hits confirmed by their health", (b.stats.hitsSeen or 0) >= 3, b.stats.hitsSeen)
+  -- the same animation with no health lost is a real swing: guarded
+  local bq = Brain.new({ seed = 611, reactChance = 1, reactionTime = 0, useSkills = false, autoCounter = false, autoDash = false })
+  bq:update(snap(0, me(), { foe(1, 0, -3, { look = { x = 0, z = 1 } }) }, { guessing = true }), 0.05)
+  local guarded = false
+  for i = 3, 8 do
+    local r = bq:update(snap(i * 0.05, me(), { guess(1, 0, -3, 0.15) }, { guessing = true }), 0.05)
+    if r.block then guarded = true end
+  end
+  check("they swing back and lose no health: guarded", guarded)
+  -- punches into someone who loses no health: they're blocking -> break the guard
+  local bg = Brain.new({ seed = 612, reactChance = 1, reactionTime = 0, useSkills = false, autoDash = false })
+  local sawGuess, broke = false, false
+  for i = 0, 50 do
+    local r = bg:update(snap(i * 0.05, me(), { foe(1, 0, -3, { look = { x = 0, z = 1 } }) }, { guessing = true }), 0.05)
+    if r.state == "GUARDBREAK" then sawGuess = true end
+    if r.slam or r.jump then broke = true end
+  end
+  check("no damage from punches in reach: reads a guard", sawGuess)
+  check("answers the guard with a downslam", broke)
+
+  -- (b) a swing that starts out of reach is a whiff: no guard, wait just outside, then go in
+  local b2 = Brain.new({ seed = 602, reactChance = 1, reactionTime = 0, useSkills = false, autoDash = false })
+  local r1 = b2:update(snap(0, me(), { guess(1, 0, -9, 0) }), 0.05)
+  check("whiff: not guarded", r1.block ~= true, r1.state .. " " .. r1.reason)
+  check("whiff: read as one", (b2.stats.whiffsRead or 0) == 1, b2.stats.whiffsRead)
+  -- while the swing is live it stops just outside their reach, not inside it
+  local wpos, closest = v(0, 3, 0), 99
+  for i = 1, 5 do
+    local r = b2:update(snap(i * 0.05, me({ pos = wpos }), { guess(1, 0, -9, 0) }), 0.05)
+    wpos = v(wpos.x + r.move.x * 16 * 0.05, 3, wpos.z + r.move.z * 16 * 0.05)
+    closest = math.min(closest, 9 + wpos.z)
+  end
+  check("whiff: doesn't walk into it", closest >= 6.4, closest)
+  local r2 = b2:update(snap(0.45, me({ pos = wpos }), { guess(1, 0, -9, 0) }), 0.05)
+  check("whiff over: walks in on the recovery", r2.move.z < -0.5 and r2.block ~= true, r2.move.z)
+
+  -- (c) a swing in reach is guarded, but only for the hit; then they are open
+  local b3 = Brain.new({ seed = 603, reactChance = 1, reactionTime = 0, useSkills = false, autoCounter = false, autoDash = false })
+  local g1 = b3:update(snap(0, me(), { guess(1, 0, -4, 0) }), 0.05)
+  check("swing in reach: guarded", g1.block == true, g1.state)
+  local g2 = b3:update(snap(0.2, me(), { guess(1, 0, -4, 0) }), 0.05)
+  check("still guarded at the hit", g2.block == true, g2.state)
+  -- mid-string the next swing is due: the guard stays
+  local g3 = b3:update(snap(0.40, me(), { guess(1, 0, -4, 0) }), 0.05)
+  check("mid-string: guard stays for the next swing", g3.block == true, g3.state .. " " .. g3.reason)
+  -- they stop after one swing: 0.6 s in, the animation still plays but it's recovery
+  local g4 = b3:update(snap(0.62, me(), { guess(1, 0, -4, 0) }), 0.05)
+  check("recovery is not guarded", g4.block ~= true, g4.state .. " " .. g4.reason)
+  local punished = g4.m1 == true
+  for i = 1, 4 do
+    local r = b3:update(snap(0.62 + i * 0.05, me(), { guess(1, 0, -4, 0) }), 0.05)
+    if r.m1 then punished = true end
+  end
+  check("recovery is punished", punished)
+
+  -- (d) the 4th swing of a string is the finisher: punished right after its hit
+  local b4 = Brain.new({ seed = 604, reactChance = 1, reactionTime = 0, useSkills = false, autoCounter = false, autoDash = false })
+  local hit4 = false
+  for i = 0, 34 do
+    local t = i * 0.05
+    local n = math.min(math.floor(t / 0.35), 3)        -- swings start at 0, 0.35, 0.7, 1.05
+    local r = b4:update(snap(t, me(), { guess(1, 0, -4, n * 0.35) }), 0.05)
+    if t < 1.3 and r.m1 then hit4 = "early at " .. t end
+    if t >= 1.4 and r.m1 and hit4 == false then hit4 = true end
+  end
+  check("blocks the string, punishes the finisher", hit4 == true, hit4)
+
+  -- (e) a long guessed animation (a move) is only a threat early on
+  local b5 = Brain.new({ seed = 605, reactChance = 1, reactionTime = 0, useSkills = false, autoCounter = false, autoDash = false })
+  local s1 = b5:update(snap(0.1, me(), { guess(1, 0, -4, 0, "skill", { attackRange = 9 }) }), 0.05)
+  check("a move starting in reach: guarded", s1.block == true, s1.state)
+  local s2 = b5:update(snap(1.0, me(), { guess(1, 0, -4, 0, "skill", { attackRange = 9 }) }), 0.05)
+  check("the same animation a second later: not guarded", s2.block ~= true, s2.state .. " " .. s2.reason)
+
+  -- (f) a known animation (actionSure = true) is trusted as before
+  local b6 = Brain.new({ seed = 606, reactChance = 1, reactionTime = 0, useSkills = false, autoCounter = false, autoDash = false })
+  local k1 = b6:update(snap(1.0, me(), { guess(1, 0, -4, 0, "skill", { attackRange = 9, actionSure = true }) }), 0.05)
+  check("a known move is guarded for as long as it plays", k1.block == true, k1.state)
+end
+
+-- 37. no circling: every tactic walks straight in and punches
+do
+  for ti = 1, #Brain.TACTICS do
+    local b = Brain.new({ seed = 700 + ti, reactChance = 1, reactionTime = 0, expBandit = false, useSkills = false, autoDash = false })
+    b._forceTactic = ti
+    local pos = v(0, 3, 0)
+    local swept, lastA, firstM1, m1s = 0, nil, nil, 0
+    for i = 0, 100 do
+      -- force the tactic: the bandit would rotate through them over time
+      if b.episode then b.episode.i = ti end
+      local it = b:update(snap(i * 0.05, me({ pos = pos }), { foe(1, 0, -20, { look = { x = 0, z = 1 } }) }), 0.05)
+      if it.m1 then m1s = m1s + 1; firstM1 = firstM1 or i * 0.05 end
+      pos = v(pos.x + it.move.x * 16 * 0.05, 3, pos.z + it.move.z * 16 * 0.05)
+      local a = math.atan2(pos.z + 20, pos.x)
+      if lastA then
+        local da = math.abs(a - lastA)
+        if da > math.pi then da = 2 * math.pi - da end
+        swept = swept + da
+      end
+      lastA = a
+    end
+    local name = Brain.TACTICS[ti].name
+    check(name .. ": first punch within 2.5 s", firstM1 ~= nil and firstM1 <= 2.5, firstM1)
+    check(name .. ": keeps punching", m1s >= 6, m1s)
+    check(name .. ": doesn't circle", math.deg(swept) < 25, math.deg(swept))
+  end
+  -- a target that walks around us is chased down, not orbited at range
+  local b = Brain.new({ seed = 720, reactChance = 1, reactionTime = 0, useSkills = false, autoDash = false })
+  local pos, inReach, m1s = v(0, 3, 0), 0, 0
+  for i = 0, 160 do
+    local a = i * 0.05 * 0.8
+    local ex, ez = math.cos(a) * 12, math.sin(a) * 12
+    local evx, evz = -math.sin(a) * 9.6, math.cos(a) * 9.6
+    local it = b:update(snap(i * 0.05, me({ pos = pos }), { foe(1, ex, ez, { vel = v(evx, 0, evz) }) }), 0.05)
+    pos = v(pos.x + it.move.x * 16 * 0.05, 3, pos.z + it.move.z * 16 * 0.05)
+    local d = math.sqrt((pos.x - ex) ^ 2 + (pos.z - ez) ^ 2)
+    if d <= 5.5 then inReach = inReach + 1 end
+    if it.m1 then m1s = m1s + 1 end
+  end
+  check("a circling target is caught", inReach >= 80, inReach)
+  check("a circling target gets punched", m1s >= 8, m1s)
+  -- a move isn't thrown at someone about to arrive in punching range
+  local casts = 0
+  for seed = 1, 10 do
+    local bb = Brain.new({ seed = 730 + seed, reactChance = 1, reactionTime = 0 })
+    local it = bb:update(snap(0, me(), { foe(1, 0, -13, { vel = v(0, 0, 16) }) }), 0.05)
+    it = bb:update(snap(0.05, me(), { foe(1, 0, -12.2, { vel = v(0, 0, 16) }) }), 0.05)
+    if it.skill and it.state == "APPROACH" then casts = casts + 1 end
+  end
+  check("no slow move thrown at someone running in", casts == 0, casts)
+end
+
+-- 38. effects on the ground, a downslam onto our guard, being slowed
+do
+  -- standing in someone's tornado: leave at once
+  local b = Brain.new({ seed = 801, reactChance = 1, reactionTime = 0 })
+  local hz = { { pos = v(1, 3, 0), radius = 6, name = "Tornado" } }
+  local it = b:update(snap(0, me(), { foe(1, 0, -4) }, { hazards = hz }), 0.05)
+  check("inside an effect: gets out", it.state == "EVADE", it.state .. " " .. it.reason)
+  check("inside an effect: dashes or walks away from its centre", it.dash ~= nil or it.move.x < -0.5, tostring(it.dash) .. " " .. it.move.x)
+  check("inside an effect: no punch", it.m1 ~= true)
+  -- our own effect is not a danger
+  local b2 = Brain.new({ seed = 802, reactChance = 1, reactionTime = 0 })
+  local mine = { { pos = v(1, 3, 0), radius = 6, name = "Tornado", mine = true } }
+  local it2 = b2:update(snap(0, me(), { foe(1, 0, -4) }, { hazards = mine }), 0.05)
+  check("our own effect: fights on", it2.state ~= "EVADE" and it2.m1 == true, it2.state)
+  -- an effect between us and the target: walk round it, not through it
+  local b3 = Brain.new({ seed = 803, reactChance = 1, reactionTime = 0, useSkills = false, autoDash = false })
+  local pos, entered = v(0, 3, 0), false
+  for i = 0, 80 do
+    local it3 = b3:update(snap(i * 0.05, me({ pos = pos }), { foe(1, 0, -24) }, { hazards = { { pos = v(0, 3, -12), radius = 5, name = "Tornado" } } }), 0.05)
+    pos = v(pos.x + it3.move.x * 16 * 0.05, 3, pos.z + it3.move.z * 16 * 0.05)
+    if math.sqrt(pos.x ^ 2 + (pos.z + 12) ^ 2) < 5 then entered = true end
+  end
+  check("an effect in the way: walked round", not entered)
+  check("an effect in the way: still reaches the target", math.sqrt(pos.x ^ 2 + (pos.z + 24) ^ 2) < 6, math.sqrt(pos.x ^ 2 + (pos.z + 24) ^ 2))
+
+  -- they jump at our guard mid-string: that's a downslam, block won't hold
+  local b4 = Brain.new({ seed = 804, reactChance = 1, reactionTime = 0, autoCounter = false, useSkills = false })
+  local sw = { action = "m1", attacking = true, attackKind = "melee", attackRange = 6, actionT = 0, actionSure = false, look = { x = 0, z = 1 } }
+  local g = b4:update(snap(0.05, me(), { foe(1, 0, -4, sw) }), 0.05)
+  check("guarding their string", g.block == true, g.state)
+  local up = { look = { x = 0, z = 1 }, vel = v(0, 30, 0) }
+  local j = b4:update(snap(0.45, me(), { foe(1, 0, -4, up) }), 0.05)
+  check("downslam read: guard dropped", j.block ~= true, j.state .. " " .. j.reason)
+  check("downslam read: side dash out", j.dash == "left" or j.dash == "right", tostring(j.dash) .. " " .. j.state)
+  check("downslam counted", (b4.stats.slamsRead or 0) >= 1)
+
+  -- the game slows us during a string: that is not "stuck", no jump out of it
+  local b5 = Brain.new({ seed = 805, reactChance = 1, reactionTime = 0, useSkills = false, autoDash = false })
+  local jumps = 0
+  for i = 0, 60 do
+    local m = me({ pos = v(0, 3, 0) })
+    m.walkSpeed = 4
+    local it5 = b5:update(snap(i * 0.05, m, { foe(1, 0, -7, { look = { x = 0, z = 1 } }) }), 0.05)
+    if it5.jump then jumps = jumps + 1 end
+  end
+  check("slowed by the game: no stuck-jump", jumps == 0, jumps)
 end
 
 print(string.format("brain spec: %d passed, %d failed", passed, failed))

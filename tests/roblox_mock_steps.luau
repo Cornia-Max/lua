@@ -68,7 +68,7 @@ local function world()
   end
 end
 
-RunFrames(40, world)
+RunFrames(30, world)     -- (still out of dash range: a curved forward dash turns the character on purpose)
 local mv = MyHum.LastMove
 check("walks toward the enemy", mv ~= nil and mv.Z < -0.3, mv and mv.Z)
 local cam = workspace.CurrentCamera
@@ -80,6 +80,7 @@ flat = Vector3.new(flat.X, 0, flat.Z).Unit
 check("character faces enemy", MyRoot.CFrame.LookVector:Dot(flat) > 0.9, MyRoot.CFrame.LookVector:Dot(flat))
 check("target highlighted", api.State.highlight ~= nil and api.State.highlight.Adornee == enemyChar)
 check("overlay shows state", api.State.overlayLabel ~= nil and string.find(api.State.overlayLabel.Text, "AI:") ~= nil)
+RunFrames(10, world)
 
 RunFrames(180, world)
 local function tally(from)

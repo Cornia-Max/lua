@@ -218,8 +218,16 @@ function NewPart(name, pos)
       if v ~= nil then return v end
       return Instance_[k]
     end,
-    __newindex = function(_, k, v)
-      if k == "CFrame" then cf = v
+    __newindex = function(self, k, v)
+      if k == "Parent" then
+        -- re-parent for real, so a removed effect is gone from its folder
+        local old = rawget(self, "_parent")
+        if old and rawget(old, "_children") then
+          for i, c in ipairs(old._children) do if c == self then table.remove(old._children, i) break end end
+        end
+        rawset(self, "_parent", v)
+        if v and rawget(v, "_children") then table.insert(v._children, self) end
+      elseif k == "CFrame" then cf = v
       elseif k == "Position" then cf = CFrame.fromLook(v, cf.LookVector)
       elseif k == "AssemblyLinearVelocity" then vel = v
       else rawset(p, k, v) end
@@ -317,7 +325,21 @@ function UIS:GetFocusedTextBox() return nil end
 
 VIMLog = {}
 local VIM_ = {}
-function VIM_:SendKeyEvent(down, key) table.insert(VIMLog, { t = MockTime, kind = "key", down = down, key = key.Name }) end
+-- MockTSB = true: answer inputs the way the real game does. An M1 plays a long
+-- Action-priority animation (longer than the gap between swings), a move key
+-- plays a longer one.
+MockTSB = MockTSB or false
+local MOVE_KEYS = { One = true, Two = true, Three = true, Four = true, G = true }
+function VIM_:SendKeyEvent(down, key)
+  table.insert(VIMLog, { t = MockTime, kind = "key", down = down, key = key.Name })
+  if down and MockTSB and MOVE_KEYS[key.Name] and MyChar then
+    pcall(function()
+      local hum = MyChar:FindFirstChildOfClass("Humanoid")
+      local an = hum and hum:FindFirstChildOfClass("Animator")
+      if an then an.AnimationPlayed:Fire(NewTrack("rbxassetid://5550002", 1.2)) end
+    end)
+  end
+end
 -- the game answers a click with a punch animation on our character (the M1
 -- watchdog looks for it); MockM1Animates = false plays a game that ignores clicks
 MockM1Animates = true
@@ -326,7 +348,8 @@ local function punchAnim()
   pcall(function()
     local hum = MyChar:FindFirstChildOfClass("Humanoid")
     local an = hum and hum:FindFirstChildOfClass("Animator")
-    if an then an.AnimationPlayed:Fire(NewTrack("rbxassetid://5550001", 0.3, Enum.AnimationPriority.Movement)) end
+    if an and MockTSB then an.AnimationPlayed:Fire(NewTrack("rbxassetid://5550001", 0.9))
+    elseif an then an.AnimationPlayed:Fire(NewTrack("rbxassetid://5550001", 0.3, Enum.AnimationPriority.Movement)) end
   end)
 end
 function VIM_:SendMouseButtonEvent(x, y, b, down)

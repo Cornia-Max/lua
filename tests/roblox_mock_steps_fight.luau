@@ -1,0 +1,249 @@
+-- Real-game fight scenarios in the Roblox mock (MockTSB = true: inputs are
+-- answered the way the game answers them). One scenario per run, chosen with
+-- MockScenario. The enemy is a player whose animations the script has never
+-- seen: everything it reads is a guess, as in the real game.
+--   still    stands there and flinches when hit
+--   spam     walks in and M1s in 4-hit strings, like most players
+--   nonstop  swings forever with no pause (stress)
+--   strafe   runs rings around us and swings when close
+--   watcher  spam, plus someone standing next to the fight watching
+--   blocker  stands there blocking: punches do no damage
+--   effects  effects on the ground: which are dangers, which are not
+
+local passed, failed = 0, 0
+local SCEN = MockScenario or "spam"
+local function check(name, cond, extra)
+  if cond then
+    passed = passed + 1
+  else
+    failed = failed + 1
+    print("FAIL  [" .. SCEN .. "] " .. name .. (extra ~= nil and ("  -> " .. tostring(extra)) or ""))
+  end
+end
+
+local api = MockGenv.UndyingHeroAI
+local E = MockWindUI.elements
+
+local function addPlayer(name, pos)
+  local c, r, h, an = NewCharacter(name, pos)
+  Live:Add(c)
+  local pl = NewInstance("Player", name)
+  pl.Character = c
+  table.insert(PlayerList, pl)
+  return c, r, h, an
+end
+
+if SCEN == "effects" then
+  ----------------------------------------------------------------------------
+  local enemyChar, enemyRoot = addPlayer("Rival", Vector3.new(0, 3, -60))
+  api.SetFriend("Rival", true)            -- nobody to fight: only the effects matter
+  E["AI Enabled"]:Set(true)
+  RunFrames(10)
+  local thrown = NewInstance("Folder", "Thrown")
+  workspace:Add(thrown)
+  local function names()
+    local out = {}
+    for _, h in ipairs(api.State.hazards or {}) do out[h.name] = h end
+    return out
+  end
+  -- a crater and a plain slab: scenery, not dangers
+  local crater = NewPart("Crater", MyRoot.Position + Vector3.new(30, 0, 0))
+  crater.Size = Vector3.new(14, 1, 14)
+  thrown:Add(crater)
+  local slab = NewPart("Part", MyRoot.Position + Vector3.new(-30, 0, 0))
+  slab.Size = Vector3.new(12, 3, 12)
+  thrown:Add(slab)
+  RunFrames(30)
+  check("a crater is not a danger", names()["Crater"] == nil)
+  check("a still, low, plain slab is not a danger", names()["Part"] == nil)
+  crater.Parent = nil
+  slab.Parent = nil
+  -- a tornado built as a model with no telling name: tall, moving, throwing particles
+  local model = NewInstance("Model", "Effect")
+  local core = NewPart("Core", MyRoot.Position + Vector3.new(25, 0, 0))
+  core.Size = Vector3.new(2, 2, 2)
+  model:Add(core)
+  core:Add(NewInstance("ParticleEmitter", "Wind"))
+  rawset(model, "GetBoundingBox", function() return CFrame.new(core.Position), Vector3.new(10, 18, 10) end)
+  thrown:Add(model)
+  RunFrames(20, function() core.Position = core.Position + Vector3.new(-0.05, 0, 0) end)
+  local hz = names()["Effect"]
+  check("a model-built tornado is seen", hz ~= nil)
+  check("its size comes from the whole model", hz ~= nil and hz.radius >= 4.5, hz and hz.radius)
+  check("the brain got it", #api.brain.hazards >= 1, #api.brain.hazards)
+  model.Parent = nil
+  RunFrames(15)
+  check("gone when the effect is removed", names()["Effect"] == nil)
+  -- an effect parented straight under workspace, added after the script started
+  local vortex = NewPart("WindVortex", MyRoot.Position + Vector3.new(0, 0, 25))
+  vortex.Size = Vector3.new(8, 14, 8)
+  workspace:Add(vortex)
+  RunFrames(40)
+  check("an effect added under workspace is seen", names()["WindVortex"] ~= nil)
+  vortex.Parent = nil
+  RunFrames(20)
+  -- one of our own (it appears right after our move, next to us): not a danger to us
+  api.State.lastSkillT = os.clock() - api.State.t0
+  local ours = NewPart("Tornado", MyRoot.Position + Vector3.new(0, 0, -3))
+  ours.Size = Vector3.new(10, 16, 10)
+  thrown:Add(ours)
+  RunFrames(20)
+  local oh = names()["Tornado"]
+  check("our own effect is marked as ours", oh ~= nil and oh.mine == true)
+  check("our own effect doesn't make us run", #api.brain.hazards == 0, #api.brain.hazards)
+  ours.Parent = nil
+  RunFrames(120)
+  -- an enemy's tornado dropped on us: walk (or dash) out of it
+  local theirs = NewPart("Tornado", MyRoot.Position + Vector3.new(1, 0, 0))
+  theirs.Size = Vector3.new(12, 20, 12)
+  thrown:Add(theirs)
+  local sawEvade = false
+  RunFrames(120, function()
+    local mv = MyHum.LastMove
+    if mv and mv.Magnitude > 0.01 then MyRoot.Position = MyRoot.Position + mv.Unit * (16 / 60) end
+    local it = api.State.intent
+    if it and it.state == "EVADE" then sawEvade = true end
+  end)
+  local out = (MyRoot.Position - theirs.Position)
+  out = math.sqrt(out.X * out.X + out.Z * out.Z)
+  check("inside an enemy's tornado: gets out", sawEvade)
+  check("ends up clear of it", out > 6, out)
+else
+  ----------------------------------------------------------------------------
+  local enemyChar, enemyRoot, enemyHum, enemyAnimator = addPlayer("Rival", Vector3.new(0, 3, -30))
+  local watcherRoot = nil
+  if SCEN == "watcher" then
+    local _, r = addPlayer("Watcher", Vector3.new(5, 3, -4))
+    watcherRoot = r
+  end
+  local function flatDist()
+    local d = enemyRoot.Position - MyRoot.Position
+    return math.sqrt(d.X * d.X + d.Z * d.Z)
+  end
+  local nextSwing, lastHit, strN, lastVim = 0, -10, 0, 0
+  local landed, clicks, jumps = 0, 0, 0
+  local function world()
+    for i = lastVim + 1, #VIMLog do
+      local e = VIMLog[i]
+      if e.down and e.kind == "key" and e.key == "Space" then jumps = jumps + 1 end
+      if e.down and e.kind == "mouse" then
+        clicks = clicks + 1
+        if flatDist() < 5.5 and SCEN ~= "blocker" then
+          -- the punch lands: they lose health and flinch (an animation the script can't name)
+          enemyAnimator.AnimationPlayed:Fire(NewTrack("rbxassetid://7770001", 0.4))
+          enemyHum.Health = math.max(1, enemyHum.Health - 3)
+          lastHit = MockTime
+          landed = landed + 1
+        end
+      end
+    end
+    lastVim = #VIMLog
+    local p = enemyRoot.Position
+    local to = MyRoot.Position - p
+    local d = flatDist()
+    local stunned = MockTime - lastHit < 0.5
+    local speed = 0
+    if SCEN == "spam" or SCEN == "watcher" or SCEN == "nonstop" then
+      if d > 3 and not stunned then speed = 16 end
+      if stunned then strN = 0 end
+      if d < 7 and MockTime >= nextSwing and not stunned then
+        enemyAnimator.AnimationPlayed:Fire(NewTrack("rbxassetid://7770002", 0.6))
+        strN = strN + 1
+        nextSwing = MockTime + 0.36
+        if strN >= 4 and SCEN ~= "nonstop" then strN = 0; nextSwing = MockTime + 1.3 end
+      end
+    elseif SCEN == "strafe" then
+      local side = Vector3.new(-to.Z, 0, to.X).Unit
+      local radial = 0
+      if d > 8 then radial = 1 elseif d < 6 then radial = -1 end
+      if not stunned then
+        local dir = (side + to.Unit * radial).Unit
+        enemyRoot.Position = p + dir * (12 / 60)
+        enemyRoot.AssemblyLinearVelocity = dir * 12
+      else
+        enemyRoot.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+      end
+      if d < 6 and MockTime >= nextSwing and not stunned then
+        enemyAnimator.AnimationPlayed:Fire(NewTrack("rbxassetid://7770002", 0.6))
+        nextSwing = MockTime + 0.6
+      end
+    end
+    if speed > 0 and to.Magnitude > 0.1 then
+      enemyRoot.CFrame = CFrame.lookAt(p + to.Unit * (speed / 60), MyRoot.Position)
+      enemyRoot.AssemblyLinearVelocity = to.Unit * speed
+    else
+      enemyRoot.CFrame = CFrame.lookAt(enemyRoot.Position, MyRoot.Position)
+      if SCEN ~= "strafe" then enemyRoot.AssemblyLinearVelocity = Vector3.new(0, 0, 0) end
+    end
+    if watcherRoot then watcherRoot.CFrame = CFrame.lookAt(watcherRoot.Position, MyRoot.Position) end
+    local mv = MyHum.LastMove
+    if mv and mv.Magnitude > 0.01 then
+      MyRoot.Position = MyRoot.Position + mv.Unit * (MyHum.WalkSpeed / 60)
+      MyRoot.AssemblyLinearVelocity = mv.Unit * MyHum.WalkSpeed
+    else
+      MyRoot.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+    end
+  end
+
+  E["AI Enabled"]:Set(true)
+  local t0 = MockTime
+  local frames, inReach, firstHit, sideways, moved = 0, 0, nil, 0, 0
+  local reposition, wrongTarget = 0, 0
+  local reached = false
+  for _ = 1, 60 * 12 do
+    local before = MyRoot.Position
+    RunFrames(1, world)
+    frames = frames + 1
+    local d = flatDist()
+    if d <= 5.5 then reached = true end
+    if reached then
+      if d <= 5.5 then inReach = inReach + 1 end
+    end
+    if landed > 0 and not firstHit then firstHit = MockTime - t0 end
+    -- how much of our walking is sideways to the target (circling) rather than at it
+    local step = MyRoot.Position - before
+    local to = enemyRoot.Position - before
+    to = Vector3.new(to.X, 0, to.Z)
+    if step.Magnitude > 0.01 and to.Magnitude > 6 then
+      local along = math.abs(step:Dot(to.Unit))
+      moved = moved + step.Magnitude
+      sideways = sideways + math.sqrt(math.max(step.Magnitude ^ 2 - along ^ 2, 0))
+    end
+    local it = api.State.intent
+    if it and it.state == "REPOSITION" then reposition = reposition + 1 end
+    if api.State.targetModel ~= nil and api.State.targetModel ~= enemyChar then wrongTarget = wrongTarget + 1 end
+  end
+  local st = api.brain.stats
+  local sidePct = moved > 0 and (sideways / moved * 100) or 0
+  print(string.format("[%s] landed %d of %d punches, first hit %.1f s, in reach %.0f%% of the time, sideways walking %.0f%%, reactions read %d, moves %d",
+    SCEN, landed, clicks, firstHit or -1, inReach / frames * 100, sidePct, st.reactsRead or 0, st.skill or 0))
+
+  if SCEN == "still" then
+    check("first hit within 3 s", firstHit ~= nil and firstHit <= 3, firstHit)
+    check("lands at least 12 punches in 12 s", landed >= 12, landed)
+    check("stays in reach", inReach / frames >= 0.8, inReach / frames)
+    check("walks at them, not round them", sidePct < 15, sidePct)
+    check("their flinches are read as hit reactions", (st.reactsRead or 0) >= 10, st.reactsRead)
+  elseif SCEN == "spam" or SCEN == "watcher" then
+    check("first hit within 4 s", firstHit ~= nil and firstHit <= 4, firstHit)
+    check("lands at least 8 punches in 12 s", landed >= 8, landed)
+    check("stays in reach", inReach / frames >= 0.75, inReach / frames)
+    check("walks at them, not round them", sidePct < 15, sidePct)
+    if SCEN == "watcher" then
+      check("the watcher never becomes the target", wrongTarget == 0, wrongTarget)
+      check("the watcher doesn't make it back off", reposition == 0, reposition)
+    end
+  elseif SCEN == "nonstop" then
+    check("still gets punches in against nonstop swinging", landed >= 6, landed)
+  elseif SCEN == "strafe" then
+    check("catches a target that runs rings round it", landed >= 3, landed)
+    check("gets into reach", inReach / frames >= 0.3, inReach / frames)
+  elseif SCEN == "blocker" then
+    check("keeps attacking a blocker", clicks >= 8, clicks)
+    check("reads the guard from punches that do no damage", (st.slams or 0) >= 1 or jumps >= 1, tostring(st.slams) .. " / " .. jumps)
+    check("jumps for the downslam", jumps >= 1, jumps)
+  end
+end
+
+print(string.format("fight scenario %s: %d passed, %d failed", SCEN, passed, failed))
+if failed > 0 then error("fight scenario " .. SCEN .. " failed") end

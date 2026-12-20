@@ -33,6 +33,13 @@ if [ -f tests/roblox_mock.luau ]; then
     cat tests/roblox_mock.luau UndyingHeroAI.lua tests/roblox_mock_steps_fallback.luau; } > build/roblox_mock_fallback.luau
   luau build/roblox_mock_fallback.luau | quiet; test "${PIPESTATUS[0]}" -eq 0
 
+  echo "== real-game fights: unknown animations, hit reactions, a blocker, effects =="
+  for sc in still spam nonstop strafe watcher blocker effects; do
+    { echo "MockScenario = '$sc'; MockTSB = true"
+      cat tests/roblox_mock.luau UndyingHeroAI.lua tests/roblox_mock_steps_fight.luau; } > build/roblox_mock_fight.luau
+    luau build/roblox_mock_fight.luau | quiet; test "${PIPESTATUS[0]}" -eq 0
+  done
+
   echo "== fatal: start-up fails half way =="
   { echo 'MockFailHeartbeat = true'
     cat tests/roblox_mock.luau UndyingHeroAI.lua tests/roblox_mock_steps_fatal.luau; } > build/roblox_mock_fatal.luau

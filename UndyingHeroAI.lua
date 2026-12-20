@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   UNDYING HERO AI  ::  an AI that plays The Strongest Battlegrounds
-  Version 2.2.0-exp   (single-file build)
+  Version 2.3.0-exp   (single-file build)
 ================================================================================
 
   WHAT THIS IS
@@ -30,23 +30,52 @@
     lets go at once. Press P (or the AI button) to hand it back.
 
   HOW IT FIGHTS (from the TSB wiki and community guides)
-    * Punches first up close; slow moves only from range or into an opening.
+    * Walks straight at its target and punches. Inside 12 studs there is no
+      strafing and no waiting at a distance: circling never lands a hit.
+      (Combat tab: "Walk straight in", "Keep-distance tactics".)
+    * Punches first up close; slow moves only from range or into an opening,
+      and never at someone about to arrive in punching range.
     * Reads a forward dash from about 20 studs and side dashes out of its
       line (or blocks it). Back dashes (armored) out of ultimates.
     * Dodges projectiles and thrown objects (trash cans) with a side dash.
-    * Ragdoll cancel (side + Q) when knocked down, also out of tornadoes and
-      other lingering effects; walks around those effects.
+    * Effects on the ground (tornadoes, whirlpools, pulls): found in the
+      Thrown folder and among anything added to the map after it started,
+      as single parts or whole models. Judged by name, or by being tall and
+      moving / spinning / throwing particles; craters and rubble are ignored,
+      and so are its own effects. It walks round them, leaves at once when
+      one lands on it (dashing if a dash is up), and ragdoll-cancels (side +
+      Q) when knocked down inside one.
     * Combos: true downslams (the jump goes with the 3rd M1, so the slam
       lands inside its stun: no ragdoll cancel; goes through block), Twisted
       dash catches, extenders on downed targets, guard breaks.
     * Blocks toward the danger (block only covers the front), even when it
-      comes from someone other than its target.
+      comes from someone other than its target. They jump at its guard in
+      the middle of a string: that is a downslam, which goes through block,
+      so it counters or side dashes instead.
     * Two on one: backs out until both enemies are in front before attacking.
+      Someone only standing near (a friend filming) is not an attacker.
     * Never stands next to someone doing nothing: it baits a counter for at
-      most 3 s and waits at range for at most 1.5 s, then goes in; in reach
-      with nothing to do for half a second, it punches.
+      most 3 s; in reach with nothing to do for a quarter second, it punches;
+      with its string on cooldown it keeps the guard up.
     * M1 watchdog: if its punches never start an animation (the click isn't
       reaching the game), it switches the M1 method by itself.
+
+  READING THE GAME (why it used to circle and not punch)
+    The script doesn't know TSB's animation ids, so most of what an enemy
+    does is a guess: "something short started" or "something long started".
+    Taking every guess as an attack made it guard their hit reactions, stay
+    out of reach while they flinched, and circle. Now each animation is read:
+    * It started as our punch landed and their health dropped: a hit
+      reaction. They're in hitstun, the string continues.
+    * It started out of reach and they aren't closing in: a whiff. It waits
+      just outside for the hit to pass, then walks in on the recovery.
+    * Otherwise a real swing, guarded for the windup and the hit only. The
+      rest of the animation is recovery and gets punished. Swings are
+      counted: the 4th of a string is the finisher, punished right after.
+    * Punches in reach that take no health: they're blocking, so it stops
+      feeding the guard and breaks it (downslam, grab, dash round the back).
+    To teach it real ids: Debug tab -> Animation Logger, then add them to
+    AnimDB near the top of the RUNTIME section.
 
   PUNCH TRAP MODE (T key, PUNCH TRAP button, or Main tab)
     Stays glued to the target and keeps them in hitstun:
@@ -144,7 +173,7 @@ local Brain = (function()
 --@@BRAIN_BEGIN
 local Brain = {}
 Brain.__index = Brain
-Brain.VERSION = "2.2.0-exp"
+Brain.VERSION = "2.3.0-exp"
 
 local sqrt, abs, floor, exp, log = math.sqrt, math.abs, math.floor, math.exp, math.log
 local cos, sin = math.cos, math.sin
@@ -771,9 +800,13 @@ Brain.DEFAULTS = {
   avoidHazards = true,     -- stay out of lingering effects (tornadoes, coffins, craters)
   flankGuard = true,       -- two on one: back out until both are in front before attacking
   punchTrap = false,       -- PUNCH TRAP mode: glue to them, 3 M1s -> downslam -> dash into the wake-up, repeat
-  neverIdle = true,        -- in punching range with nothing to do for 0.5 s: punch
-  baitLimit = 3,           -- seconds to feint for their counter before going in anyway
+  neverIdle = true,        -- in punching range with nothing to do for a quarter second: punch
+  baitLimit = 1.2,         -- seconds to feint for their counter before going in anyway
   patience = 1.5,          -- seconds to wait at range with nothing thrown before walking in
+  standoff = false,        -- true: the old per-tactic waiting distances (circles out of reach)
+  directClose = true,      -- inside 12 studs walk straight at them: no strafing, no circling
+  readDownslam = true,     -- they jump at our guard mid-string: counter or dodge the downslam
+  maxBlock = 1.2,          -- longest continuous guard before dashing out of it
   flankSpace = 10,         -- how far to back out (studs)
   safeWindup = false,      -- also refuse slow moves on free targets in reach (too passive)
   -- experimental systems
@@ -1020,7 +1053,11 @@ function Brain:_observe(o, m, now)
   end
   if a == nil and newDash then a = "dash" end
   m.wasRagdolled = o.ragdolled and true or false
-  if a ~= m.act then
+  -- the same action again (a second M1 right after the first) is a new action
+  local inst = nil
+  if a ~= nil and fin(o.actionT) then inst = o.actionT end
+  if a ~= m.act or (inst ~= nil and inst ~= m.actInst) then
+    m.actInst = inst
     if m.act ~= nil then
       m.lastActionEnd = now
       m.lastEndedAct = m.act
@@ -1104,6 +1141,7 @@ function Brain:_fasterSwing(foes, now, lat)
       local kind = normKind(o.attackKind)
       if (kind == "melee" or kind == "ult") and o._d <= (o.attackRange or self.cfg.assumedEnemyReach) + 1.5 then
         local seen = now - (o._m.actT or now)
+        if fin(o.actionT) then seen = now - o.actionT end
         local wind = self.cfg.enemyWindup
         if o._kit and o.action == "m1" and o._kit.m1Windup then wind = o._kit.m1Windup + 0.08 end
         local theirs = wind - seen - lat * 0.5
@@ -1202,10 +1240,132 @@ end
 --------------------------------------------------------------------------------
 -- PERCEPTION
 --------------------------------------------------------------------------------
+--------------------------------------------------------------------------------
+-- READING GUESSED ANIMATIONS
+-- A host that doesn't know a game's animation ids can only guess: a short
+-- one-shot is called "m1", a long one "skill". It marks the guess with
+-- actionSure = false and says when it started (actionT). Taken at face value
+-- a guess has the AI guarding hit reactions, flinches and whiffs for as long
+-- as the animation plays, and keeping out of reach of someone who is only
+-- reeling from our own punch. Every new animation is sorted into:
+--   react : it began just as our own hit landed -> their hit reaction. They
+--           are in hitstun: keep hitting.
+--   whiff : it began out of reach and they aren't closing -> it can't touch
+--           us. Wait out the hit, then walk in on the recovery.
+--   swing : a real threat, but only for its windup and hit. What plays after
+--           that is recovery: a punish window, not something to guard.
+-- Swings close together are counted as one string. The 4th is the finisher
+-- with the long end lag, so it is punished, not guarded.
+--------------------------------------------------------------------------------
+local GUESS_ACTIVE = { m1 = 0.32, skill = 0.65 }
+function Brain:_vet(o, m, me, now, lat)
+  o._whiffAge = nil
+  local start = o.actionT
+  if not o.attacking or not fin(start) then return end
+  local kind = normKind(o.attackKind)
+  local guess = o.actionSure == false
+  local sw = m.swing
+  if not sw or sw.inst ~= start then
+    local n = 1
+    if sw and sw.what == "swing" and start - sw.inst < 0.75 then n = sw.n + 1 end
+    sw = { inst = start, n = n, what = "swing" }
+    m.swing = sw
+    local h = self.hitTry
+    if guess and h and h.id == o.id and start - h.t > -0.01 and start - h.t < lat + h.wind + 0.45
+       and h.d <= self.kit.m1Range + 1.5 then
+      -- it began as our hit was due. With their health visible, it only
+      -- counts once the health has dropped (the update can trail the
+      -- animation by a moment); without it, timing is all there is.
+      if h.hp == nil or o.hp == nil or o.hp < h.hp - 0.01 then
+        sw.what = "react"
+        self.stats.reactsRead = (self.stats.reactsRead or 0) + 1
+      else
+        sw.hpWas = h.hp
+      end
+    end
+    if sw.what == "swing" and (kind == "melee" or kind == "grab") then
+      local reach = tonumber(o.attackRange) or self.cfg.assumedEnemyReach
+      local closing = -(m.vx * o._ux + m.vz * o._uz)
+      if closing < 0 then closing = 0 end
+      local tHit = 0.3
+      if o.action == "m1" then tHit = 0.2 end
+      if o._d - closing * (tHit + lat * 0.5) > reach + 1.0 then
+        sw.what = "whiff"
+        self.stats.whiffsRead = (self.stats.whiffsRead or 0) + 1
+      end
+    end
+  end
+  local age = now - sw.inst
+  local active = GUESS_ACTIVE[o.action] or 0.65
+  if sw.hpWas and sw.what ~= "react" and age < 0.25 and o.hp ~= nil and o.hp < sw.hpWas - 0.01 then
+    sw.what = "react"
+    self.stats.reactsRead = (self.stats.reactsRead or 0) + 1
+  end
+  if sw.what == "react" then
+    o.attacking, o.attackKind, o.attackRange, o.action = false, nil, nil, nil
+    if age < 0.5 then o.stunned = true end
+    return
+  end
+  if sw.what == "whiff" then
+    o.attacking, o.attackKind = false, nil
+    if age < active then o._whiffAge = age else o.recovering = true end
+    return
+  end
+  if guess and (kind == "melee" or kind == "grab") and age > active then
+    -- the hit has landed or missed. Mid-string the next swing is due, so the
+    -- guard stays up; after the finisher (or once they stop) they are open.
+    local more = o.action == "m1" and sw.n < 4 and age < 0.56
+    if not more then
+      o.attacking, o.attackKind = false, nil
+      o.recovering = true
+    end
+  end
+end
+
+-- Did our last hit land? Their health says so. On a host that can't read a
+-- guard or a stun directly (snap.guessing), two things are worked out here:
+--   * health dropped as our hit was due -> they are in hitstun for a moment
+--   * two punches in reach in a row with no damage, and they face us -> they
+--     are blocking: stop feeding the guard and break it (downslam, grab, a
+--     dash round the back)
+function Brain:_judgeHit(o, m, now, lat, closing)
+  local h = self.hitTry
+  if not h or h.id ~= o.id or h.judged or not m then return end
+  if o.hp == nil or h.hp == nil then h.judged = true; return end
+  if o.hp < h.hp - 0.01 then
+    h.judged = true
+    m.noDmg = 0
+    m.hitByMeT = now
+    self.stats.hitsSeen = (self.stats.hitsSeen or 0) + 1
+  elseif now - h.t > lat + h.wind + 0.3 or (closing and now - h.t > lat + h.wind + 0.1) then
+    h.judged = true
+    if not h.skill and h.d <= self.kit.m1Range then
+      m.noDmg = (m.noDmg or 0) + 1
+      m.noDmgT = now
+    end
+  elseif closing then
+    h.judged = true     -- replaced before it could be judged: not counted either way
+  end
+end
+
+-- Is this one actually fighting us? Someone standing near and watching (a
+-- friend filming, a passer-by) must not bend our movement or stop a string.
+function Brain:_hostile(o, now)
+  if o.attacking then return true end
+  local m = o._m
+  if not m then return false end
+  if now - (m.lastHitMeT or -100) < 6 then return true end
+  local b = m.beats
+  if b and b[#b] and now - b[#b] < 4 and (o._facing or 0) > 0.2 then return true end
+  local closing = -(m.vx * o._ux + m.vz * o._uz)
+  return closing > 8 and o._d < 25 and (o._facing or 0) > 0.6
+end
+
 function Brain:_perceive(snap, me, now)
   local list = snap.others or {}
   local foes, friends = {}, {}
   local mx, mz = me.pos.x, me.pos.z
+  self._far = nil
   for i = 1, #list do
     local o = list[i]
     if o and o.pos and o.id ~= nil and fin(o.pos.x) and fin(o.pos.z) then
@@ -1235,6 +1395,17 @@ function Brain:_perceive(snap, me, now)
         o._facing = f
         if d <= self.cfg.detectRadius then
           local m = self:_memFor(o, now)
+          self:_judgeHit(o, m, now, self.lat or 0, false)
+          self:_vet(o, m, me, now, self.lat or 0)
+          if snap.guessing then
+            if now - (m.hitByMeT or -100) < 0.4 and not o.ragdolled then
+              o.stunned = true
+              o.attacking, o.attackKind = false, nil
+            elseif (m.noDmg or 0) >= 2 and now - (m.noDmgT or -100) < 1.0 and not o.ragdolled and f > 0.3 then
+              o.blocking = true
+              o._blockGuess = true
+            end
+          end
           self:_observe(o, m, now)
           o._m = m
           if o._kit then
@@ -1248,6 +1419,8 @@ function Brain:_perceive(snap, me, now)
             end
           end
           foes[#foes + 1] = o
+        elseif o.targetable ~= false and (self._far == nil or d < self._far._d) then
+          self._far = o      -- too far to fight, not too far to walk to
         end
       end
     end
@@ -1304,6 +1477,22 @@ function Brain:_threat(foes, projectiles, me, now)
   local best, bestScore = nil, -HUGE
   for i = 1, #foes do
     local o = foes[i]
+    -- jumping at us in the middle of their string, or onto our guard: the M1
+    -- in the air is a downslam, and a downslam goes through block
+    if cfg.readDownslam and not o.ragdolled and not o.stunned and o._d < 8 and o._facing > 0.4 then
+      local up = (o.pos.y or 0) - (me.pos.y or 0)
+      local vy = 0
+      if o.vel and fin(o.vel.y) then vy = o.vel.y end
+      local sw = o._m and o._m.swing
+      local stringing = sw ~= nil and sw.what == "swing" and now - sw.inst < 0.9
+      if (up > 2.5 or vy > 14) and (stringing or self.blocking) and self:_noticed("s" .. tostring(o.id), now) then
+        local score = 8 - o._d * 0.2
+        if score > bestScore then
+          bestScore = score
+          best = { kind = "slam", src = o, d = o._d }
+        end
+      end
+    end
     if o.attacking and not o.ragdolled and not o.stunned then
       local reach = tonumber(o.attackRange) or cfg.assumedEnemyReach
       local kind = normKind(o.attackKind)
@@ -1568,6 +1757,11 @@ function Brain:_m1(it, now)
   self.pending = p
   it.m1 = true
   self.lastM1 = now
+  local ht = self._tgt
+  if ht and ht._d then
+    self:_judgeHit(ht, ht._m, now, self.lat or 0, true)
+    self.hitTry = { id = ht.id, t = now, d = ht._d, wind = self.kit.m1Windup or 0.12, hp = ht.hp }
+  end
   self.combo = self.combo + 1
   if self.combo >= (self.kit.comboLength or 4) then
     -- the string is done: M1 is on cooldown until the lockout ends
@@ -1619,6 +1813,11 @@ function Brain:_useSkill(it, me, slot, moves, aimX, aimZ, why, force)
   self:_spend(mv.key, mv.cd)
   self.lockUntil = self.now + mv.lock
   self.lastSkill = { slot = slot, key = mv.key, t = self.now }
+  local ht = self._tgt
+  if ht and ht._d and not mv.counter and ht._d <= (mv.range or 8) + 1 then
+    self.hitTry = { id = ht.id, t = self.now, d = math.min(ht._d, self.kit.m1Range), wind = (mv.windup or 0.2) + 0.3,
+                    hp = ht.hp, skill = true }
+  end
   self.stats.skill = self.stats.skill + 1
   if aimX then
     it.lookAt = { x = aimX, y = (it.lookAt and it.lookAt.y) or me.pos.y, z = aimZ }
@@ -1864,7 +2063,8 @@ function Brain:_defend(it, me, foes, threat, free, now, lat)
   if not threat and cfg.expAnticipation and cfg.autoBlock and (free or self.blocking) then
     for i = 1, #foes do
       local o = foes[i]
-      if o._d < 9 and not o.attacking and not o.ragdolled and not o.stunned and o._facing > 0.3 then
+      -- (not while they're in the recovery of a swing: that's our opening)
+      if o._d < 9 and not o.attacking and not o.ragdolled and not o.stunned and not o.recovering and o._facing > 0.3 then
         local pAtk, beat = self:_anticipate(o._m)
         if beat and pAtk >= 0.6 then
           local dtb = beat - (now + lat * 0.5)
@@ -1878,7 +2078,12 @@ function Brain:_defend(it, me, foes, threat, free, now, lat)
     end
   end
   if not threat then
-    if self.blocking and now < self.blockUntil then
+    -- the guard stays up a moment after a blocked hit (the next one of the
+    -- string is usually right behind it), but not through a punish window:
+    -- their swing is over and they're in reach
+    local tg = self._tgt
+    local open = tg ~= nil and (tg.recovering or tg.stunned) and tg._d <= kit.m1Range + 1.5
+    if self.blocking and now < self.blockUntil and not open then
       it.block = true
       self:_setState(it, "BLOCK", "holding guard")
       return true
@@ -1935,6 +2140,30 @@ function Brain:_defend(it, me, foes, threat, free, now, lat)
       return true
     end
     return false
+  end
+
+  -- a downslam goes through a guard: counter it, or get out from under it
+  if threat.kind == "slam" then
+    self.blocking = false
+    self.stats.slamsRead = (self.stats.slamsRead or 0) + 1
+    local sSlot, sMove = nil, nil
+    if cfg.autoCounter and free then sSlot, sMove = self:_roleReady(me, "counter") end
+    if sSlot then
+      self:_useSkill(it, me, sSlot, me.awakened and kit.awakened or kit.moves, nil, nil, "counter")
+      self.stats.counter = self.stats.counter + 1
+      self:_setState(it, "COUNTER", sMove.name .. " vs their downslam")
+      return true
+    end
+    if cfg.autoDash and free and self:_isReady("side", me) then
+      local d = "left"
+      if self.strafeSign > 0 then d = "right" end
+      self:_dash(it, d, "side", cfg.sideDashCooldown)
+      self:_setState(it, "EVADE", "side dash out from under a downslam")
+      return true
+    end
+    it._flee = threat.src
+    self:_setState(it, "EVADE", "backing out from under a downslam")
+    return true
   end
 
   -- grabs ignore block: leave
@@ -2001,7 +2230,7 @@ function Brain:_defend(it, me, foes, threat, free, now, lat)
   end
   if cfg.autoBlock and (free or self.blocking) then
     -- turtle breaker: swarmed for too long -> clear space with an AoE
-    if self.blocking and now - self.blockStart > 1.6 and free then
+    if self.blocking and now - self.blockStart > (cfg.maxBlock or 1.2) and free then
       local near = 0
       for i = 1, #foes do if foes[i]._d < 7 then near = near + 1 end end
       local bSlot = nil
@@ -2048,6 +2277,25 @@ end
 --------------------------------------------------------------------------------
 -- OFFENSE (combat state machine)
 --------------------------------------------------------------------------------
+-- Nothing to throw (the M1 string is on cooldown) with them standing in reach
+-- and looking at us: keep the guard up instead of standing there open.
+function Brain:_guardIdle(it, me, tgt, now)
+  local cfg = self.cfg
+  if not cfg.autoBlock or it.m1 or it.skill or it.dash or it.jump or it.ult then return false end
+  if now >= (self.ready.m1string or 0) then return false end
+  if tgt.stunned or tgt.ragdolled or tgt.recovering or (tgt._facing or 0) < 0.3 then return false end
+  if tgt._d > self.kit.m1Range + 1.5 then return false end
+  it.block = true
+  if not self.blocking then
+    self.blocking = true
+    self.blockStart = now
+    self.stats.block = self.stats.block + 1
+  end
+  self.blockUntil = now + 0.15
+  self:_setState(it, "BLOCK", "string on cooldown: guard up")
+  return true
+end
+
 -- A ranged poke at tgt with the first ready poke move (normal moves).
 -- intoBlock = also fire at a raised guard. True when a poke was tried.
 function Brain:_poke(it, me, tgt, lat, minD, why, intoBlock)
@@ -2157,12 +2405,12 @@ function Brain:_trap(it, me, tgt, free, now, lat)
       self.baitTarget, self.baitSince = tgt.id, now
     end
     self.baitLast = now
-    if now - self.baitSince < (cfg.baitLimit or 3) then
+    if now - self.baitSince < (cfg.baitLimit or 1.2) then
       self:_bait(it, me, tgt, free, now, lat)
       self:_setState(it, "TRAP", "baiting their counter before the trap")
       return
     end
-    self.noBaitUntil = now + 6
+    self.noBaitUntil = now + 15
   end
   if d > kit.m1Range + 0.5 then
     if free and cfg.autoDash and d >= 6 and d <= 20 and self:_isReady("front", me) then
@@ -2260,8 +2508,22 @@ end
 function Brain:_approach(it, me, tgt, free, now, lat, moves, tactic)
   local cfg = self.cfg
   local d = tgt._d
-  it._desired = tactic.dist
+  -- Walk in to punching distance. (standoff = true brings back the old
+  -- per-tactic waiting distances, which against real players mostly meant
+  -- circling out of reach.)
+  it._desired = 2.2
+  if cfg.standoff then it._desired = tactic.dist end
   it.sprint = d > 16
+  -- their swing started out of reach: don't walk into it. Stop just outside
+  -- until the hit has passed, then go in on the recovery.
+  if tgt._whiffAge then
+    local r = (tonumber(tgt.attackRange) or cfg.assumedEnemyReach) + 1.0
+    if d < r + 2.5 then
+      it._desired = r
+      self:_setState(it, "APPROACH", "their swing can't reach: waiting it out")
+      return
+    end
+  end
   -- patience: a waiting tactic (counterfish, bait, zone) against someone who
   -- waits too is two people standing still. After a beat with nothing thrown
   -- by either side, walk in and start it.
@@ -2277,6 +2539,13 @@ function Brain:_approach(it, me, tgt, free, now, lat, moves, tactic)
   -- a step or two from punching range: walk in and punch. A slow move here
   -- loses to their quicker M1 or forward dash.
   local close = d <= self.kit.m1Range + 3 and not tgt.recovering and not tgt.stunned
+  -- they're on their way in: a move whose animation outlasts their walk to
+  -- punching range hands them the first hit
+  local eta = 99
+  if not tgt.recovering and not tgt.stunned and not tgt.ragdolled then
+    local closing = -(tgt._m.vx * tgt._ux + tgt._m.vz * tgt._uz)
+    if closing > 4 then eta = math.max(d - self.kit.m1Range - 1, 0) / closing end
+  end
   if free and cfg.useSkills then
     local kit = self.kit
     local order = me.awakened and kit.approachAwk or kit.approach
@@ -2289,7 +2558,7 @@ function Brain:_approach(it, me, tgt, free, now, lat, moves, tactic)
       local mv = moves[slot]
       if mv then
         local blockedOut = mv.poke and not mv.noRoll and tgt.blocking and not mv.unblockable
-        local tooClose = close and not (mv.noRoll and mv.iframes)
+        local tooClose = (close or eta < (mv.lock or 0.5) + 0.1) and not (mv.noRoll and mv.iframes)
         if d >= (mv.minRange or 6) and d <= mv.range and not blockedOut and not tooClose and self:_isReady(mv.key, me) then
           local go = true
           if not mv.noRoll then
@@ -2349,7 +2618,8 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
   local evasiveUp = self:_up(m, "evasive")
   local counterUp = m.hasCounter and self:_up(m, "counter")
   it._navTarget = tgt
-  it._desired = tactic.dist
+  it._desired = 2.2
+  if cfg.standoff then it._desired = tactic.dist end
   it.enemy = { evasiveUp = evasiveUp, counterUp = counterUp and true or false, dashUp = self:_up(m, "dash") }
 
   -- awaken when the bar is full (with Undying insurance: hold it for the low-HP
@@ -2432,10 +2702,10 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
       self.baitTarget, self.baitSince = tgt.id, now
     end
     self.baitLast = now
-    if now - self.baitSince < (cfg.baitLimit or 3) then
+    if now - self.baitSince < (cfg.baitLimit or 1.2) then
       return self:_bait(it, me, tgt, free, now, lat)
     end
-    self.noBaitUntil = now + 6
+    self.noBaitUntil = now + 15
     self:_log("bait", "they won't throw the counter: going in")
   end
 
@@ -2504,7 +2774,16 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
       -- every character's own guard break: 3 M1s into the block, jump, slam
       if cfg.useDownslam and kit.routes.slambreak and not me.awakened and now >= (self.ready.m1string or 0)
          and d <= kit.m1Range + 0.5 then
-        self:_startRoute("slambreak", tgt, now)
+        -- pick the string up where it is: after 3 M1s the next one has to be
+        -- the one in the air (a 4th on the ground just ends the string)
+        local c = 0
+        if now - self.lastM1 <= kit.comboReset then c = self.combo end
+        if c >= 3 and kit.routes.getup then
+          self:_startRoute("getup", tgt, now)
+        else
+          self:_startRoute("slambreak", tgt, now)
+          self.route.i = c + 1
+        end
         self:_runRoute(it, me, tgt, moves, free, now, lat)
         self:_setState(it, "GUARDBREAK", "downslam through their guard")
         return
@@ -2529,6 +2808,7 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
     if r == "dump" then
       self:_setState(it, "COMBO", "their evasive is down: full dump")
     end
+    self:_guardIdle(it, me, tgt, now)
     return
   end
   self:_setState(it, "PRESSURE", "in their face")
@@ -2548,7 +2828,51 @@ function Brain:_navigate(it, me, tgt, foes, desired, projectiles, now)
     self.nextStrafeFlip = now + 0.8 + self.rand() * 1.6
   end
 
-  if cfg.expDangerField then
+  -- Close quarters: walk straight at them (or straight back out to the wanted
+  -- distance). No sampling and no strafing: circling a target never lands a
+  -- punch. The planner below is kept for the walk in from range and for when
+  -- something has to be walked around (an effect on the ground, a thrown
+  -- object's lane, a second attacker).
+  -- (Keeping away from someone on purpose - an awakened enemy, low health -
+  -- stays with the planner: backing off in a straight line just leaves the fight.)
+  local direct = cfg.directClose and tgt._d <= 12 and desired <= 10.5
+  if direct then
+    local plist = projectiles or {}
+    for j = 1, #plist do
+      local p = plist[j]
+      if p and p.pos and hyp(p.pos.x - mx, p.pos.z - mz) < 40 then direct = false; break end
+    end
+  end
+  if direct and cfg.avoidHazards and self.hazards then
+    local ux, uz = tgt._ux, tgt._uz
+    for j = 1, #self.hazards do
+      local h = self.hazards[j]
+      local rx, rz = h.pos.x - mx, h.pos.z - mz
+      local along = clamp(rx * ux + rz * uz, 0, tgt._d)
+      if hyp(rx - ux * along, rz - uz * along) < h.radius + 2 then direct = false; break end
+    end
+  end
+  if direct then
+    for j = 1, #foes do
+      local o = foes[j]
+      if o ~= tgt and o._d < 9 and self:_hostile(o, now) then direct = false; break end
+    end
+  end
+
+  if direct then
+    local err = tgt._d - desired
+    if err > 0.35 then
+      -- lead their movement a little: cut a moving target off, don't trail it
+      local m = tgt._m
+      local lead = clamp(err / math.max(cfg.selfWalkSpeed, 1), 0, 0.45)
+      local ax, az = tx - mx, tz - mz
+      if m then ax, az = ax + m.vx * lead, az + m.vz * lead end
+      bestX, bestZ = unit(ax, az)
+      if bestX == 0 and bestZ == 0 then bestX, bestZ = tgt._ux, tgt._uz end
+    elseif err < -0.9 then
+      bestX, bestZ = -tgt._ux, -tgt._uz
+    end
+  elseif cfg.expDangerField then
     local reach = cfg.selfWalkSpeed * 0.45
     local wantX, wantZ = nil, nil
     if cfg.expWallRouting and tgt.wallDir and (tgt.wallDist or 99) < 16 then
@@ -2567,15 +2891,20 @@ function Brain:_navigate(it, me, tgt, foes, desired, projectiles, now)
       if wantX then s = s - hyp(px - wantX, pz - wantZ) * 0.35 end
       for j = 1, #foes do
         local o = foes[j]
-        if o._d < 25 then
+        local hostile = o ~= tgt and self:_hostile(o, now)
+        if o._d < 25 and o ~= tgt then
           local od = hyp(px - o.pos.x, pz - o.pos.z)
-          if o ~= tgt and od < 9 then s = s - (9 - od) * 0.55 end
-          if o.attacking and not o.ragdolled then
-            local r = (o.attackRange or cfg.assumedEnemyReach) + 1.5
-            if od < r then s = s - (r - od) * 1.6 end
+          if hostile then
+            if od < 9 then s = s - (9 - od) * 0.55 end
+            if o.attacking and not o.ragdolled then
+              local r = (o.attackRange or cfg.assumedEnemyReach) + 1.5
+              if od < r then s = s - (r - od) * 1.6 end
+            end
+          elseif od < 3 then
+            s = s - (3 - od) * 0.4     -- just don't walk through a bystander
           end
         end
-        if cfg.expMeatShield and o ~= tgt and o._d < 45 then
+        if cfg.expMeatShield and hostile and o._d < 30 then
           -- free-for-all body blocking: keep our target between us and the
           -- others so their shots and AoE land on it, and never let anyone
           -- stand behind us
@@ -2611,7 +2940,9 @@ function Brain:_navigate(it, me, tgt, foes, desired, projectiles, now)
         end
       end
       s = s + (dx * self.prevMoveX + dz * self.prevMoveZ) * 0.6
-      if cfg.strafe and tgt._d < 25 and tgt._d > 1.5 then
+      -- a little weave on the way in from range (harder to hit with a thrown
+      -- object or a dash); never up close
+      if cfg.strafe and tgt._d < 25 and tgt._d > 12 then
         s = s + (dx * -tgt._uz + dz * tgt._ux) * self.strafeSign * 0.35
       end
       if s > bestS then
@@ -2623,7 +2954,7 @@ function Brain:_navigate(it, me, tgt, foes, desired, projectiles, now)
     local ux, uz = tgt._ux, tgt._uz
     local radial = clamp((tgt._d - desired) / 3, -1, 1)
     local x, z = ux * radial, uz * radial
-    if cfg.strafe and tgt._d < 25 and tgt._d > 1.5 then
+    if cfg.strafe and tgt._d < 25 and tgt._d > 12 then
       local s = 0.5 * self.strafeSign * (1 - abs(radial) * 0.6)
       x = x - uz * s
       z = z + ux * s
@@ -2642,12 +2973,16 @@ function Brain:_navigate(it, me, tgt, foes, desired, projectiles, now)
   end
 
   -- stuck detection: trying to move but not moving -> jump and swap sides
+  -- (A swing, a move, a stun or a guard slows or roots us: that isn't being
+  -- stuck, and jumping out of it would wreck the string.)
   local moving = abs(bestX) + abs(bestZ) > 0.5
   local speed = 99
   if me.vel then speed = hyp(me.vel.x, me.vel.z) end
-  if moving and speed < 1.5 and not me.blocking then
-    self.stuckT = self.stuckT + 0.05
-    if self.stuckT > 0.5 then
+  local held = me.blocking or me.busy or me.stunned or now < self.lockUntil + 0.35 or now - self.lastM1 < 0.7
+               or (fin(me.walkSpeed) and me.walkSpeed < cfg.selfWalkSpeed * 0.7)
+  if moving and speed < 1.5 and not held and tgt._d > 5 then
+    self.stuckT = self.stuckT + (self.step or 0.05)
+    if self.stuckT > 0.7 then
       it.jump = true
       self.strafeSign = -self.strafeSign
       self.unstickUntil = now + 0.6
@@ -2734,7 +3069,15 @@ function Brain:_readHazards(list)
     if type(h) == "table" and type(h.pos) == "table" and fin(h.pos.x) and fin(h.pos.z) then
       local r = tonumber(h.radius) or 4
       if not fin(r) then r = 4 end
-      out[#out + 1] = { pos = h.pos, radius = clamp(r, 1, 30), name = h.name }
+      -- our own effects (h.mine) hurt them, not us
+      if not h.mine then
+        local px, pz = h.pos.x, h.pos.z
+        -- a moving one (a tornado drifts): where it will be in a moment
+        if type(h.vel) == "table" and fin(h.vel.x) and fin(h.vel.z) then
+          px, pz = px + h.vel.x * 0.3, pz + h.vel.z * 0.3
+        end
+        out[#out + 1] = { pos = { x = px, y = h.pos.y, z = pz }, radius = clamp(r, 1, 30), name = h.name }
+      end
     end
   end
   return out
@@ -2745,7 +3088,8 @@ end
 function Brain:_flanker(me, tgt, foes)
   for i = 1, #foes do
     local o = foes[i]
-    if o ~= tgt and o._d < 8 and not o.ragdolled and not o.stunned and (o._facing or 0) > 0.4 then
+    if o ~= tgt and o._d < 8 and not o.ragdolled and not o.stunned and (o._facing or 0) > 0.4
+       and self:_hostile(o, self.now) then
       local c = o._ux * tgt._ux + o._uz * tgt._uz
       if c < 0.4 then return o end
     end
@@ -2788,6 +3132,7 @@ function Brain:update(snap, dt)
   local cfg = self.cfg
   snap = snap or {}
   local now = tonumber(snap.t) or (self.now + (dt or 0.05))
+  self.step = clamp(now - (self.now or now), 0.005, 0.25)
   self.now = now
   local it = newIntent()
   local me = snap.self
@@ -2914,23 +3259,33 @@ function Brain:update(snap, dt)
     return self:_finish(it, me, foes, tgt, snap, now)
   end
 
-  -- held in place inside an effect (a tornado's pull, a trap): dash out of it
+  -- inside a lingering effect (a tornado, a whirlpool, a pull): get out now.
+  -- A dash beats a pull that walking can't; otherwise walk straight out. The
+  -- fight goes on once we're clear.
   if trap then
-    local tried = abs(self.prevMoveX or 0) + abs(self.prevMoveZ or 0) > 0.5
-    local spd = 99
-    if me.vel then spd = hyp(me.vel.x, me.vel.z) end
-    if free and tried and spd < 4 and cfg.autoDash and self:_isReady("side", me) then
-      local fx, fz = self:_facing(it, me)
-      local wx, wz = unit(me.pos.x - trap.pos.x, me.pos.z - trap.pos.z)
-      if wx == 0 and wz == 0 then wx, wz = -fz, fx end
+    self.route = nil
+    self.stats.hazardExits = (self.stats.hazardExits or 0) + 1
+    local fx, fz = self:_facing(it, me)
+    local wx, wz = unit(me.pos.x - trap.pos.x, me.pos.z - trap.pos.z)
+    if wx == 0 and wz == 0 then wx, wz = -fz, fx end
+    if free and cfg.autoDash then
       local d = relDir(fx, fz, wx, wz)
-      if d == "front" or d == "back" then
+      if (d == "left" or d == "right") and self:_isReady("side", me) then
+        self:_dash(it, d, "side", cfg.sideDashCooldown)
+      elseif (d == "front" or d == "back") and self:_isReady("front", me) then
+        self:_dash(it, d, "front", cfg.frontDashCooldown)
+      elseif self:_isReady("side", me) then
         if self.strafeSign > 0 then d = "right" else d = "left" end
+        self:_dash(it, d, "side", cfg.sideDashCooldown)
       end
-      self:_dash(it, d, "side", cfg.sideDashCooldown)
-      self:_setState(it, "EVADE", "dashing out of " .. tostring(trap.name or "an effect"))
-      return self:_finish(it, me, foes, tgt, snap, now)
     end
+    if it.dash then
+      self:_setState(it, "EVADE", "dashing out of " .. tostring(trap.name or "an effect"))
+    else
+      it._flee = trap
+      self:_setState(it, "EVADE", "getting out of " .. tostring(trap.name or "an effect"))
+    end
+    return self:_finish(it, me, foes, tgt, snap, now)
   end
 
   -- a toggle the kit wants on (Sorcerer's Infinity): switch it on once per life
@@ -2992,6 +3347,11 @@ function Brain:update(snap, dt)
       it._desired = 10
       self:_setState(it, "GUARD", "fight mode off: defending only")
     end
+  elseif cfg.fightMode and self._far then
+    -- everyone is out of sight range: head for the nearest one
+    it.move.x, it.move.z = self._far._ux, self._far._uz
+    it.sprint = true
+    self:_setState(it, "SEEK", "heading to " .. tostring(self._far.name or self._far.id))
   else
     self:_setState(it, "IDLE", "nobody nearby")
   end
@@ -3007,7 +3367,7 @@ function Brain:_finish(it, me, foes, tgt, snap, now)
      and not tgt.ragdolled and not tgt.countering and not deadlyCounter(tgt) and not self._friendM1
      and not me.stunned and not me.ragdolled and not me.busy and now >= self.lockUntil then
     self.idleSince = self.idleSince or now
-    if now - self.idleSince > 0.5 and self:_canM1(now) then
+    if now - self.idleSince > 0.25 and self:_canM1(now) then
       self.route = nil
       self:_m1(it, now)
       self.idleSince = nil
@@ -3268,7 +3628,7 @@ local function main()
     M1AutoFix = true,                   -- presses that never start an animation: try the next M1 method
     HighlightTarget = true,
     Overlay = true,
-    BrainHz = 30,
+    BrainHz = 40,
     AnimLogger = false,
     ConfirmMoves = true,                -- experimental: refund presses that never became a move
     ReadHotbar = true,                  -- read the move cooldowns off TSB's hotbar
@@ -3311,6 +3671,10 @@ local function main()
     seed = math.floor((os.clock() * 1000) % 100000) + 1,
     extraLead = 0.05,   -- Roblox interpolates other characters ~50ms behind
     ultBlind = true,    -- if the ult bar can't be read, probe G every few seconds
+    -- no added reaction delay in the real game: ping and guessed animations
+    -- already cost time (the Combat tab sliders bring a delay back)
+    reactionTime = 0, reactChance = 1,
+    retreatHp = 0,      -- never run at low health (Combat tab slider brings it back)
   })
 
   local State = {
@@ -3507,7 +3871,7 @@ local function main()
           pcall(function()
             for _, yy in ipairs({ y - inset, y }) do
               for _, g in ipairs(pg:GetGuiObjectsAtPosition(x, yy)) do
-                if g.Visible and (g:IsA("GuiButton") or g:IsA("TextBox")) then
+                if g.Visible and (g:IsA("GuiButton") or g:IsA("TextBox") or g.Active == true) then
                   local sz = g.AbsoluteSize
                   local overlay = sz and sz.X >= vw * 0.6 and sz.Y >= vh * 0.6
                   if not overlay then onButton = true end
@@ -3684,8 +4048,10 @@ local function main()
     if root then speed = root.AssemblyLinearVelocity.Magnitude end
     if speed > 45 then return "dash", nil, nil, id end
     local len = trackObj.Length or 0
-    if len > 0 and len < 0.75 then return "m1", "melee", 7, id end
-    return "skill", "melee", 10, id
+    -- a guess: the brain only treats it as a threat for the first moments
+    -- and inside these reaches (TSB's M1 reaches about 5-6 studs)
+    if len > 0 and len < 0.75 then return "m1", "melee", 6, id end
+    return "skill", "melee", 9, id
   end
 
   local function logAnim(model, id, guess, trackObj)
@@ -3717,11 +4083,16 @@ local function main()
     local played = animator.AnimationPlayed:Connect(function(trackObj)
       info.anyT = now()
       pcall(function()
+        -- a one-shot that isn't a walk / jump / land: what a press looks like
+        if not trackObj.Looped and classifyByName(nameOf(trackObj)) ~= false then info.shotT = now() end
+      end)
+      pcall(function()
         local root = model:FindFirstChild("HumanoidRootPart")
         local action, kind, range, id, sure = classify(trackObj, root)
         if Settings.AnimLogger and not AnimDB[id] then logAnim(model, id, action, trackObj) end
         if action then
           local t = now()
+          State.lastDecision = -10     -- think on the very next frame: this may be a swing at us
           info.action, info.kind, info.range, info.start = action, kind, range, t
           info.sure = sure == true
           local len = trackObj.Length
@@ -3794,7 +4165,8 @@ local function main()
       for i = 1, math.min(#list, 800) do
         local d = list[i]
         local w = AURA_WEIGHT[d.ClassName]
-        if w and d.Enabled ~= false then c = c + w end
+        -- (our own target highlight is not part of their aura)
+        if w and d.Enabled ~= false and d.Name ~= "UndyingHeroAI_Target" then c = c + w end
       end
       n = c
     end)
@@ -3829,10 +4201,12 @@ local function main()
         local base = n
         for i = 1, #smp do if smp[i] < base then base = smp[i] end end
         a.base = base
-        if #smp >= 3 and n - base >= 4 then
+        -- hit sparks and move effects add a few emitters for a second or two;
+        -- an awakening aura adds many and stays
+        if #smp >= 3 and n - base >= 6 then
           a.lowSince = nil
           a.highSince = a.highSince or t
-          if t - a.highSince >= 2.5 then a.aura = true end
+          if t - a.highSince >= 4 then a.aura = true end
         else
           a.highSince = nil
           if a.aura and n - base < 2 then
@@ -3901,34 +4275,172 @@ local function main()
     return list
   end
 
+  -- What an effect's name says about it. A danger word wins over a harmless
+  -- one ("StoneCoffin"); a name with neither is judged by its shape and motion.
+  local DANGER_WORDS = { "tornado", "whirl", "wind", "storm", "vortex", "cyclone", "twister", "hurricane",
+                         "singular", "blackhole", "pull", "suck", "coffin", "prison", "cage", "trap", "flame",
+                         "fire", "lava", "explos", "bomb", "meteor", "beam", "laser", "field", "domain", "zone",
+                         "aoe", "hitbox", "spin", "geyser", "pillar", "wave" }
+  local HARMLESS_WORDS = { "crater", "rock", "debris", "rubble", "dust", "smoke", "crack", "shock", "trail",
+                           "afterimage", "impact", "ground", "chunk", "shard", "spark", "footstep", "ring" }
+  local function effectWord(name)
+    local n = string.gsub(string.lower(tostring(name or "")), "[^%a]", "")
+    for _, w in ipairs(DANGER_WORDS) do
+      if string.find(n, w, 1, true) then return "danger" end
+    end
+    for _, w in ipairs(HARMLESS_WORDS) do
+      if string.find(n, w, 1, true) then return "harmless" end
+    end
+    return nil
+  end
+
+  -- Things added straight under workspace after we started: some effects are
+  -- parented there instead of in a folder. The map and everything that was
+  -- already there is the baseline and is never looked at.
+  local wsBaseline, wsNew, wsScanAt = nil, {}, -10
+  local function newWorkspaceKids(t)
+    if not wsBaseline then
+      wsBaseline = setmetatable({}, { __mode = "k" })
+      pcall(function()
+        for _, c in ipairs(workspace:GetChildren()) do wsBaseline[c] = true end
+      end)
+      return wsNew
+    end
+    if t - wsScanAt < 0.25 then return wsNew end
+    wsScanAt = t
+    wsNew = {}
+    pcall(function()
+      local kids = workspace:GetChildren()
+      for i = 1, math.min(#kids, 600) do
+        local c = kids[i]
+        if not wsBaseline[c] and #wsNew < 60 and c.Name ~= "Live" and c.Name ~= "Thrown"
+           and (c:IsA("BasePart") or c:IsA("Model") or c:IsA("Folder"))
+           and c:FindFirstChildOfClass("Humanoid") == nil then
+          wsNew[#wsNew + 1] = c
+        end
+      end
+    end)
+    return wsNew
+  end
+
+  -- Where an effect is and how big: a part's own box, a model's bounding box.
+  local function boxOf(obj)
+    local part, pos, size = nil, nil, nil
+    pcall(function()
+      if obj:IsA("BasePart") then
+        part = obj
+        pos, size = obj.Position, obj.Size
+      else
+        part = obj:FindFirstChildWhichIsA("BasePart", true)
+        if part then
+          pos, size = part.Position, part.Size
+          if obj:IsA("Model") then
+            local ok, cf, sz = pcall(function() return obj:GetBoundingBox() end)
+            if ok and cf and sz then pos, size = cf.Position, sz end
+          end
+        end
+      end
+    end)
+    return part, pos, size
+  end
+
+  local effectSeen = setmetatable({}, { __mode = "k" })   -- obj -> first / last sighting
   local function scanProjectiles(myPos, myChar)
     local t = now()
     if t - projScanAt >= 0.1 then
       projScanAt = t
       projParts, hazParts = {}, {}
       local seen = {}
-      local function consider(part, fromThrown)
-        if seen[part] then return end
-        seen[part] = true
-        local ok, v, pos, size, anchored = pcall(function()
-          return part.AssemblyLinearVelocity, part.Position, part.Size, part.Anchored
-        end)
-        if not ok or not v or not pos or not size then return end
+      local function nearestEnemyDist(pos)
+        local best = 1e9
+        for model in pairs(State.tracks) do
+          if model ~= myChar then
+            local r = model:FindFirstChild("HumanoidRootPart")
+            if r then
+              local d = (r.Position - pos).Magnitude
+              if d < best then best = d end
+            end
+          end
+        end
+        return best
+      end
+      -- obj: a part, or a model / folder holding the effect's parts
+      local function consider(obj, inEffects)
+        if seen[obj] then return end
+        seen[obj] = true
+        local part, pos, size = boxOf(obj)
+        if not part or not pos or not size then return end
+        local okv, v, anchored = pcall(function() return part.AssemblyLinearVelocity, part.Anchored end)
+        if not okv or not v then return end
         local dist = (pos - myPos).Magnitude
-        if v.Magnitude > 25 and dist < 90 and (fromThrown or not anchored) then
+        if not finite(dist) then return end
+        if v.Magnitude > 25 and dist < 90 and (inEffects or not anchored) then
           if #projParts < 24 then projParts[#projParts + 1] = part end
-        elseif fromThrown and dist < 45 and math.max(size.X, size.Z) >= 5 and size.Y >= 2 then
-          if #hazParts < 12 then hazParts[#hazParts + 1] = part end
+          return
+        end
+        if not inEffects or dist > 60 then return end
+        -- a lingering effect. Track it: effects are often moved by script
+        -- (anchored, no physics velocity), so speed and spin come from what
+        -- changed between scans.
+        local e = effectSeen[obj]
+        local look = nil
+        pcall(function() look = part.CFrame.LookVector end)
+        if not e then
+          e = { t0 = t, pos = pos, look = look, vel = Vector3.new(0, 0, 0), live = false, mine = false }
+          effectSeen[obj] = e
+          -- ours: it appeared right after one of our own moves, nearer to us than to anyone else
+          if t - (State.lastSkillT or -10) < 1.2 and t - (State.lastSkillT or -10) > -0.05
+             and dist < 30 and dist <= nearestEnemyDist(pos) then
+            e.mine = true
+          end
+        else
+          local dtm = t - (e.lastT or e.t0)
+          if dtm > 0.02 then
+            local dv = (pos - e.pos) / dtm
+            if finite(dv.X) and finite(dv.Z) and dv.Magnitude < 60 then e.vel = dv end
+            if dv.Magnitude > 0.6 then e.live = true end
+            if look and e.look and look:Dot(e.look) < 0.995 then e.live = true end
+            e.pos, e.look = pos, look
+          end
+        end
+        e.lastT = t
+        if v.Magnitude > 1 then e.live = true end
+        local wide = math.max(size.X, size.Z)
+        local word = effectWord(obj.Name)
+        if word == nil and part ~= obj then word = effectWord(part.Name) end
+        local is = false
+        if word == "danger" then
+          is = wide >= 3
+        elseif word == nil then
+          -- no telling name: a tall, wide thing that moves, spins or throws
+          -- particles (a crater or a rock does none of these)
+          local emits = false
+          pcall(function()
+            emits = obj:FindFirstChildWhichIsA("ParticleEmitter", true) ~= nil or obj:FindFirstChildWhichIsA("Beam", true) ~= nil
+          end)
+          is = wide >= 5 and size.Y >= 2 and (size.Y >= 6 or e.live or emits)
+        end
+        if is and #hazParts < 12 then
+          hazParts[#hazParts + 1] = { obj = obj, part = part, e = e, radius = math.min(math.max(wide * 0.5, 2.5), 14) }
         end
       end
       local folder = workspace:FindFirstChild("Thrown")
       if folder then
         local kids = folder:GetChildren()
         for i = 1, math.min(#kids, 300) do
-          local d = kids[i]
-          local part = nil
-          if d:IsA("BasePart") then part = d else part = d:FindFirstChildWhichIsA("BasePart", true) end
-          if part then consider(part, true) end
+          consider(kids[i], true)
+        end
+      end
+      for _, c in ipairs(newWorkspaceKids(t)) do
+        if c.Parent ~= nil then
+          if c:IsA("Folder") then
+            local ok, kids = pcall(function() return c:GetChildren() end)
+            if ok and kids then
+              for i = 1, math.min(#kids, 40) do consider(kids[i], true) end
+            end
+          else
+            consider(c, true)
+          end
         end
       end
       if Settings.ScanThrown then
@@ -3951,11 +4463,14 @@ local function main()
       end
     end
     local hz = {}
-    for _, d in ipairs(hazParts) do
-      local ok, pos, size = pcall(function() return d.Position, d.Size end)
-      if ok and d.Parent ~= nil and finite(pos.X) and finite(pos.Z) and (pos - myPos).Magnitude < 45 then
-        hz[#hz + 1] = { pos = { x = pos.X, y = pos.Y, z = pos.Z },
-                        radius = math.min(math.max(size.X, size.Z) * 0.5, 14), name = d.Name }
+    for _, h in ipairs(hazParts) do
+      local ok, pos = pcall(function()
+        local _, p = boxOf(h.obj)
+        return p
+      end)
+      if ok and pos and h.obj.Parent ~= nil and finite(pos.X) and finite(pos.Z) and (pos - myPos).Magnitude < 60 then
+        hz[#hz + 1] = { pos = { x = pos.X, y = pos.Y, z = pos.Z }, radius = h.radius, name = h.obj.Name,
+                        vel = { x = h.e.vel.X, z = h.e.vel.Z }, mine = h.e.mine or nil }
       end
     end
     State.hazards = hz
@@ -4179,6 +4694,9 @@ local function main()
     -- otherwise freeze the AI.
     local acting = own.action ~= nil and own.action ~= "dash" and t < own.endT
       and (own.sure or own.start <= State.lastActionT + 0.6 and own.start >= State.lastActionT - 0.05)
+    -- an M1's animation can run far longer than the swing; the brain times
+    -- the string itself, so a guessed M1 animation only holds us briefly
+    if acting and not own.sure and State.lastActionKind == "m1" and t > own.start + 0.28 then acting = false end
     if not finite(v.X) or not finite(v.Z) then v = Vector3.new(0, 0, 0) end
     local myKit, myAwake = toolInfo(LocalPlayer, char, t)
     local cooling = hotbarCooling()
@@ -4199,7 +4717,7 @@ local function main()
       hp = hum.Health, maxHp = math.max(hum.MaxHealth, 1), ult = ult,
       awakened = State.awakenedUntil > t or (myAwake and myKit == brain.cfg.kit) or (awakeState(char, LocalPlayer, t, false)),
       cooldowns = cds,
-      stunned = stunned, ragdolled = rag, busy = acting, actionAt = own.start,
+      stunned = stunned, ragdolled = rag, busy = acting, actionAt = own.start, walkSpeed = hum.WalkSpeed,
       busyKnown = Settings.ConfirmMoves and own.hooked == true,
       blocking = blocking, dead = hum.Health <= 0,
     }
@@ -4237,6 +4755,11 @@ local function main()
             countering = action == "counter" or flag(model, COUNTER_FLAGS),
             ragdolled = isRagdolled(model, hum),
           }
+          -- when the animation started, and whether its meaning is known or a guess
+          if acting then
+            o.actionT = info.start
+            o.actionSure = info.sure == true
+          end
           local aw, full, bar = awakeState(model, player, t, not friendly)
           o.awakened, o.ultFull, o.ult = aw, full, bar
           -- their character (and awakening) from their move tools
@@ -4384,15 +4907,19 @@ local function main()
       -- ragdoll cancel: hold a side (or back) direction and press dash
       doDash(it.evasiveDir or "left", hum, root)
       State.lastActionT = t
+      State.lastActionKind = "dash"
     end
     if it.dash then
       doDash(it.dash, hum, root, it.dashCurve)
       State.lastActionT = t
+      State.lastActionKind = "dash"
     end
     if it.skill and K.Skills[it.skill] then
       local key = K.Skills[it.skill]
       Input.tap(key, 0.06)
       State.lastActionT = t
+      State.lastActionKind = "skill"
+      State.lastSkillT = t
       State.lastBigMove = t
       State.lastSkill = { slot = it.skill, t = t, name = it.skillName }
       if Settings.MoveClick then
@@ -4412,6 +4939,8 @@ local function main()
       local bar = readUlt(char)
       Input.tap(K.Ult, 0.08)
       State.lastActionT = t
+      State.lastActionKind = "skill"
+      State.lastSkillT = t
       State.lastBigMove = t
       if bar and bar >= 100 then State.awakenedUntil = t + (brain.kit.awakenDuration or 50) end
     end
@@ -4422,19 +4951,29 @@ local function main()
       else
         Input.click()
       end
-      State.lastActionT = t
-      State.lastClickT = t
-      -- M1 watchdog: presses that never start an animation on our character
-      -- aren't reaching the game. After 6 in a row, try the next M1 method.
+      -- M1 watchdog: a click that reached the game starts a one-shot animation
+      -- on our character within a moment. (Walk, jump and landing animations
+      -- don't count: they play whether or not the click worked.) After 6
+      -- clicks in a row with none, try the next M1 method.
       local p = State.m1Probe
       local own = State.tracks[char]
-      if t - p.since > 2.5 or (own and (own.anyT or -10) >= p.since) then
-        p.since, p.n = t, 0
+      local prev = State.lastClickT
+      local shot = own and own.shotT or -10
+      if t - prev > 2.5 then
+        p.n = 0
+      elseif shot >= prev - 0.02 and shot <= prev + 0.5 then
+        p.n = 0
+      else
+        p.n = p.n + 1
       end
-      p.n = p.n + 1
+      p.since = t
+      State.lastActionT = t
+      State.lastActionKind = "m1"
+      State.lastClickT = t
       if Settings.M1AutoFix and p.n >= 6 and p.tries < 2 then
-        local nextMethod = { ["Mouse click"] = "Both", ["Both"] = "Touch tap", ["Touch tap"] = "Mouse click" }
-        Settings.M1Method = nextMethod[Settings.M1Method] or "Both"
+        -- one input at a time first: "Both" can land as two punches
+        local nextMethod = { ["Mouse click"] = "Touch tap", ["Touch tap"] = "Both", ["Both"] = "Mouse click" }
+        Settings.M1Method = nextMethod[Settings.M1Method] or "Touch tap"
         p.tries = p.tries + 1
         p.since, p.n = t, 0
         notify("M1 wasn't landing", "Switched M1 method to " .. Settings.M1Method .. " (Debug tab)")
@@ -4551,6 +5090,7 @@ local function main()
         t = t, ping = State.ping,
         self = selfSnapshot(char, hum, root, t),
         others = others,
+        guessing = true,     -- stuns and guards aren't readable here: the brain works them out
       }
       snap.projectiles, snap.hazards = scanProjectiles(root.Position, char)
       local ok, it = pcall(brain.update, brain, snap, dt)
@@ -5066,7 +5606,8 @@ local function main()
     brainToggle(Combat, "Auto Evasive", "Ragdoll cancel (side + Q) when knocked down near an enemy or inside an effect", "autoEvasive")
     brainToggle(Combat, "Read forward dashes", "Someone dashing at you from up to 20 studs: side dash out of the line, or block it", "expRushRead")
     brainToggle(Combat, "Stay out of effects", "Walk around tornadoes, coffins and other lingering effects; dash out when one holds you", "avoidHazards")
-    brainToggle(Combat, "Don't get sandwiched", "Two on one: back out until both enemies are in front before attacking", "flankGuard")
+    brainToggle(Combat, "Don't get sandwiched", "Two on one: back out until both enemies are in front before attacking (people only standing near don't count)", "flankGuard")
+    brainToggle(Combat, "Read downslams", "They jump at your guard in the middle of their string: counter or side dash, a downslam goes through block", "readDownslam")
     Combat:Toggle({ Title = "Watch for thrown objects", Desc = "Loose parts flying at you (trash cans, props) are dodged like projectiles",
       Value = Settings.ScanThrown, Callback = function(v) Settings.ScanThrown = v and true or false end })
     brainToggle(Combat, "Respect awakened enemies", "When an enemy awakens: keep away, chip from range and let it run out (or awaken too)", "respectAwakened")
@@ -5076,6 +5617,8 @@ local function main()
     brainToggle(Combat, "Use Moves (1-4)", "Your character's four moves", "useSkills")
     brainToggle(Combat, "Use Awakening (G)", "Awaken when the bar is full", "useUltimate")
     brainToggle(Combat, "Combo Techs", "Twisted dash, extenders and loops", "useTechs")
+    brainToggle(Combat, "Walk straight in", "Inside 12 studs go straight at the target: no strafing, no circling", "directClose")
+    brainToggle(Combat, "Keep-distance tactics", "Old behaviour: wait 6 to 14 studs out for some of the fight. Circles out of reach against real players: off by default", "standoff")
     brainToggle(Combat, "Downslams", "3 M1s, jump, M1: knocks them down and goes through block", "useDownslam")
     brainToggle(Combat, "Curved forward dash", "Forward dashes arc in from the side instead of a straight line", "curveDash")
     brainToggle(Combat, "Side-dash jukes (1v1)", "Side dash in and out of their dash range to bait a whiff (lost in AI-vs-AI tests: off by default)", "juke")
