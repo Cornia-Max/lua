@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   UNDYING HERO AI  ::  an AI that plays The Strongest Battlegrounds
-  Version 2.5.1-exp   (single-file build)
+  Version 2.6.0-exp   (single-file build)
 ================================================================================
 
   WHAT THIS IS
@@ -69,6 +69,13 @@
     * Combos: true downslams (the jump goes with the 3rd M1, so the slam
       lands inside its stun: no ragdoll cancel; goes through block), Twisted
       dash catches, extenders on downed targets, guard breaks.
+    * Knows which moves a guard doesn't stop. A move it recognises (by its
+      animation id or name) as a grab or an unblockable is not blocked: it
+      side dashes across it, else back dashes, else gets out of reach. The
+      label names the move ("sees: Shove (can't be blocked)").
+    * Shows what it detects: a red highlight on whoever is attacking it, and
+      a red line along the path of a thrown object it sees coming
+      (Combat tab -> Show detected attacks).
     * Blocks toward the danger (block only covers the front), even when it
       comes from someone other than its target. They jump at its guard in
       the middle of a string: that is a downslam, which goes through block,
@@ -278,7 +285,7 @@ local Brain = (function()
 --@@BRAIN_BEGIN
 local Brain = {}
 Brain.__index = Brain
-Brain.VERSION = "2.5.1-exp"
+Brain.VERSION = "2.6.0-exp"
 
 local sqrt, abs, floor, exp, log = math.sqrt, math.abs, math.floor, math.exp, math.log
 local cos, sin = math.cos, math.sin
@@ -1051,6 +1058,7 @@ Brain.DEFAULTS = {
   counterWait = 1.2,       -- seconds to stay off someone who may be in a counter stance
   counterFresh = 0.2,      -- our own counter is only thrown this soon after their swing starts
   useStyle = true,         -- play each character its own way (Brain.STYLES): its combos, way in, crowd move
+  dodgeUnblockable = true, -- a move a guard doesn't stop (grab, unblockable): dash out instead of blocking
   standoff = false,        -- true: the old per-tactic waiting distances (circles out of reach)
   directClose = true,      -- inside 12 studs walk straight at them: no strafing, no circling
   readDownslam = true,     -- they jump at our guard mid-string: counter or dodge the downslam
@@ -1792,7 +1800,14 @@ function Brain:_threat(foes, projectiles, me, now)
       else
         inZone = o._d <= reach + 2.0 and o._facing > 0.25
       end
-      if inZone and self:_noticed("a" .. tostring(o.id), now) then
+      if inZone and o.attackUnblockable and cfg.dodgeUnblockable and self:_noticed("u" .. tostring(o.id), now) then
+        -- a guard doesn't stop this one: it has to be got out of
+        local score = 11 - o._d * 0.2
+        if score > bestScore then
+          bestScore = score
+          best = { kind = "unblock", src = o, d = o._d, name = o.moveName }
+        end
+      elseif inZone and self:_noticed("a" .. tostring(o.id), now) then
         local score = (reach + 3 - o._d) + o._facing * 2
         if kind == "ult" or kind == "beam" then score = score + 6 end
         if kind == "grab" then score = score + 3 end
@@ -2439,6 +2454,14 @@ function Brain:_defend(it, me, foes, threat, free, now, lat)
     return false
   end
   it.threat = threat.kind
+  -- for the host's on-screen marks: who or what the danger is
+  local tsrc = threat.src
+  if tsrc then
+    it.threatId = tsrc.id
+    if threat.kind == "projectile" and tsrc.pos and tsrc.vel then
+      it.threatPath = { x = tsrc.pos.x, y = tsrc.pos.y, z = tsrc.pos.z, vx = tsrc.vel.x, vz = tsrc.vel.z }
+    end
+  end
   local fx, fz = self:_facing(it, me)
 
   -- projectiles / beams: get out of the lane
@@ -2487,6 +2510,31 @@ function Brain:_defend(it, me, foes, threat, free, now, lat)
       return true
     end
     return false
+  end
+
+  -- a move a guard doesn't stop (a grab, an unblockable): get out of it.
+  -- Side dash across it, else back dash, else walk and jump away.
+  if threat.kind == "unblock" then
+    self.blocking = false
+    self.route = nil
+    self.stats.unblockDodges = (self.stats.unblockDodges or 0) + 1
+    local what = tostring(threat.name or "their move")
+    if cfg.autoDash and free and self:_isReady("side", me) then
+      local d = "left"
+      if self.strafeSign > 0 then d = "right" end
+      self:_dash(it, d, "side", cfg.sideDashCooldown)
+      self:_setState(it, "EVADE", what .. " can't be blocked: side dash")
+      return true
+    end
+    if cfg.autoDash and free and self:_isReady("front", me) then
+      self:_dash(it, "back", "front", cfg.frontDashCooldown)
+      self:_setState(it, "EVADE", what .. " can't be blocked: back dash")
+      return true
+    end
+    it._flee = threat.src
+    if free and (threat.d or 99) < 7 then it.jump = true end
+    self:_setState(it, "EVADE", what .. " can't be blocked: getting out of reach")
+    return true
   end
 
   -- a downslam goes through a guard: counter it, or get out from under it
@@ -3862,7 +3910,8 @@ function Brain:_finish(it, me, foes, tgt, snap, now)
     elseif tgt.attacking then
       local sw = tgt._m and tgt._m.swing
       if tgt.action == "m1" then sees = "punch " .. tostring(sw and sw.n or 1)
-      else sees = tostring(tgt.action or "attack") end
+      else sees = tostring(tgt.moveName or tgt.action or "attack") end
+      if tgt.attackUnblockable then sees = sees .. " (can't be blocked)" end
     elseif tgt._whiffAge then sees = "swing out of reach"
     elseif tgt.recovering then sees = "recovering"
     elseif tgt.action == "dash" then sees = "dashing"
@@ -4125,6 +4174,7 @@ local function main()
     NaturalDeadzone = 10,               -- natural camera: no correction while the target is this close to centre (degrees)
     TurnSpeed = 0,                      -- character turn speed in degrees per second (0 = instant)
     WallCombo = true,                   -- take a wall combo when the game offers one
+    ShowThreats = true,                 -- red highlight on whoever is attacking, a line along a thrown object's path
     -- friends: players the AI never targets or hits (Friends tab)
     Friends = {},                       -- [username] = true, saved between runs
     ProtectFriends = true,
@@ -4704,7 +4754,8 @@ local function main()
             elseif mv.grab then action, kind = "grab", "grab"
             elseif mv.beam then action, kind = "beam", "beam"
             elseif mv.poke or mv.ranged or mv.projectileSpeed then action, kind = "ranged", "ranged" end
-            moveByName[#moveByName + 1] = { n = n, action = action, kind = kind, range = mv.range }
+            moveByName[#moveByName + 1] = { n = n, action = action, kind = kind, range = mv.range, name = mv.name,
+                                            unblockable = (mv.unblockable or mv.grab) and true or false }
           end
         end
       end
@@ -4733,7 +4784,7 @@ local function main()
     if #n < 3 or n == "animation" or n == "animationtrack" then return nil end
     -- a full move name beats a generic word inside it ("Homerun" contains "run")
     for _, e in ipairs(animMoveIndex()) do
-      if string.find(n, e.n, 1, true) then return e.action, e.kind, e.range end
+      if string.find(n, e.n, 1, true) then return e.action, e.kind, e.range, e end
     end
     for _, w in ipairs(IGNORE_WORDS) do
       if string.find(n, w, 1, true) then return false end
@@ -4752,15 +4803,15 @@ local function main()
     if known then
       if known.ignore then return nil, nil, nil, id end
       if known.move then
-        local a, k, r = classifyByName(known.move)
-        if a then return a, k, r, id, true end
+        local a, k, r, mv = classifyByName(known.move)
+        if a then return a, k, r, id, true, mv end
         return "skill", "melee", 10, id, true
       end
       return known.action, known.kind, known.range, id, true
     end
-    local byName, kind, range = classifyByName(nameOf(trackObj))
+    local byName, kind, range, byMove = classifyByName(nameOf(trackObj))
     if byName == false then return nil, nil, nil, id end
-    if byName then return byName, kind, range, id, true end
+    if byName then return byName, kind, range, id, true, byMove end
     if trackObj.Looped then return nil, nil, nil, id end
     if not PRIORITY_ACTION[trackObj.Priority] then return nil, nil, nil, id end
     local speed = 0
@@ -4812,7 +4863,7 @@ local function main()
       end)
       pcall(function()
         local root = model:FindFirstChild("HumanoidRootPart")
-        local action, kind, range, id, sure = classify(trackObj, root)
+        local action, kind, range, id, sure, move = classify(trackObj, root)
         if Settings.AnimLogger and not (AnimDB[id] or AnimDB[string.match(id, "%d+") or ""]) then
           logAnim(model, id, action, trackObj)
         end
@@ -4828,6 +4879,7 @@ local function main()
           end)
           info.action, info.kind, info.range, info.start = action, kind, range, t
           info.sure = sure == true
+          info.move = type(move) == "table" and move or nil
           local len = trackObj.Length
           if not len or len <= 0 then len = 0.6 end
           info.endT = t + math.min(len, 2.5)
@@ -5546,6 +5598,11 @@ local function main()
             o.actionT = info.start
             o.actionSure = info.sure == true
           end
+          -- which move it is (known by id or name), and whether a guard stops it
+          if acting and info.move then
+            o.moveName = info.move.name
+            if attacking and info.move.unblockable then o.attackUnblockable = true end
+          end
           -- state markers on the character: a counter stance, a dash
           if marker(model, "Counter") or marker(model, "HunterCounter") or marker(model, "AtomicCounter") then
             o.countering = true
@@ -5997,6 +6054,48 @@ local function main()
     State.highlight, State.highlightFor = h, model
   end
 
+  -- DETECTED ATTACKS ON SCREEN: a red highlight on the one whose attack the AI
+  -- is answering, and a red line along the path of a thrown object it sees
+  -- coming. They fade after a third of a second.
+  local function updateThreatMarks(it, byId)
+    local t = now()
+    local model = Settings.ShowThreats and it and it.threat and it.threatId and byId and byId[it.threatId] or nil
+    if model then
+      if not State.threatHl or State.threatHl.Parent == nil then
+        State.threatHl = mk("Highlight", { Name = "UndyingHeroAI_Threat", FillColor = Color3.fromRGB(255, 40, 40),
+          FillTransparency = 0.55, OutlineColor = Color3.fromRGB(255, 255, 255), OutlineTransparency = 0.2 })
+        local placed = pcall(function() State.threatHl.Parent = game:GetService("CoreGui") end)
+        if not placed then pcall(function() State.threatHl.Parent = workspace.CurrentCamera end) end
+      end
+      pcall(function() State.threatHl.Adornee = model; State.threatHl.Enabled = true end)
+      State.threatUntil = t + 0.35
+    elseif State.threatHl and t > (State.threatUntil or 0) then
+      pcall(function() State.threatHl.Enabled = false; State.threatHl.Adornee = nil end)
+    end
+    local path = Settings.ShowThreats and it and it.threatPath or nil
+    if path and finite(path.x) and finite(path.z) and finite(path.vx) and finite(path.vz) then
+      if not State.threatLine or State.threatLine.Parent == nil then
+        State.threatLine = mk("Part", { Name = "UndyingHeroAI_Path", Anchored = true, CanCollide = false,
+          Material = Enum.Material.Neon, Color = Color3.fromRGB(255, 40, 40), Transparency = 0.25 })
+        pcall(function() State.threatLine.CanQuery = false; State.threatLine.CanTouch = false end)
+        pcall(function() State.threatLine.Parent = workspace.CurrentCamera end)
+      end
+      pcall(function()
+        local a = Vector3.new(path.x, path.y or 3, path.z)
+        local b = a + Vector3.new(path.vx, 0, path.vz) * 0.8
+        local len = (b - a).Magnitude
+        if len > 0.5 then
+          State.threatLine.Size = Vector3.new(0.3, 0.3, len)
+          State.threatLine.CFrame = CFrame.lookAt((a + b) / 2, b)
+          State.threatLine.Transparency = 0.25
+        end
+      end)
+      State.pathUntil = t + 0.35
+    elseif State.threatLine and t > (State.pathUntil or 0) then
+      pcall(function() State.threatLine.Transparency = 1 end)
+    end
+  end
+
   local function updateOverlay(char, it)
     if not Settings.Overlay or not State.enabled then
       if State.overlay then pcall(function() State.overlay.Enabled = false end) end
@@ -6056,6 +6155,7 @@ local function main()
         fireActions(it, char, hum, root, t)
         pcall(updateHighlight, State.targetModel)
         pcall(updateOverlay, char, it)
+        pcall(updateThreatMarks, it, byId)
       else
         State.errors = State.errors + 1
         State.lastError = tostring(it)
@@ -6179,6 +6279,8 @@ local function main()
       pcall(restoreCamera)
       pcall(updateHighlight, nil)
       if State.overlay then pcall(function() State.overlay.Enabled = false end) end
+      pcall(function() if State.threatHl then State.threatHl.Enabled = false end end)
+      pcall(function() if State.threatLine then State.threatLine.Transparency = 1 end end)
       State.intent = nil
       State.dashHold = nil
       State.targetModel = nil
@@ -6837,6 +6939,9 @@ local function main()
     brainToggle(Combat, "Read forward dashes", "Someone dashing at you from up to 20 studs: side dash out of the line, or block it", "expRushRead")
     brainToggle(Combat, "Stay out of effects", "Walk around tornadoes, coffins and other lingering effects; dash out when one holds you", "avoidHazards")
     brainToggle(Combat, "Don't get sandwiched", "Two on one: back out until both enemies are in front before attacking (people only standing near don't count)", "flankGuard")
+    brainToggle(Combat, "Dodge what can't be blocked", "A grab or an unblockable move it recognises: side dash or back dash out instead of guarding", "dodgeUnblockable")
+    Combat:Toggle({ Title = "Show detected attacks", Desc = "Red highlight on whoever is attacking it, and a red line along the path of a thrown object it sees coming",
+      Value = Settings.ShowThreats, Callback = function(v) Settings.ShowThreats = v and true or false end })
     brainToggle(Combat, "Read downslams", "They jump at your guard in the middle of their string: counter or side dash, a downslam goes through block", "readDownslam")
     Combat:Toggle({ Title = "Watch for thrown objects", Desc = "Loose parts flying at you (trash cans, props) are dodged like projectiles",
       Value = Settings.ScanThrown, Callback = function(v) Settings.ScanThrown = v and true or false end })
@@ -7440,6 +7545,9 @@ local function main()
 
   local function destroy()
     pcall(setEnabled, false)
+    pcall(function() if State.threatHl then State.threatHl:Destroy() end end)
+    pcall(function() if State.threatLine then State.threatLine:Destroy() end end)
+    State.threatHl, State.threatLine = nil, nil
     cleanupRuntime()
     pcall(function() if Boot.gui then Boot.gui:Destroy() end end)
     Boot.gui, Boot.frame, Boot.label = nil, nil, nil

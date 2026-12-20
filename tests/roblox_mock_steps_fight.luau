@@ -304,6 +304,20 @@ elseif SCEN == "known" then
   end)
   check("their block known by its id: goes for a guard break", sawGuardRead)
   check("known ids are in the table", api.AnimDB["10469493270"] ~= nil and api.AnimDB["12351854556"].action == "counter")
+  -- Shove, known by its id: a guard doesn't stop it, so no guard goes up for it
+  RunFrames(150, hold)
+  api.Input.up("F")
+  local fromS = #VIMLog
+  local sawUnblock = false
+  enemyAnimator.AnimationPlayed:Fire(NewTrack("rbxassetid://10471336737", 0.7))
+  RunFrames(12, function()
+    hold()
+    local it = api.State.intent
+    if it and it.threat == "unblock" then sawUnblock = true end
+  end)
+  check("Shove is recognised as a move that can't be blocked", sawUnblock)
+  check("no guard raised for it", not keyDown(fromS, "F"))
+  check("the attacker is marked on screen", api.State.threatHl ~= nil)
   -- a punch with no animation we know, only the game's "M1ing" marker on them
   RunFrames(150, hold)
   local fromM = #VIMLog

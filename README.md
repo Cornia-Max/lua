@@ -100,6 +100,7 @@ Reading the fight, for every character:
 | Two or more enemies in reach | The character's crowd move |
 | Their counter is ready | A grab or a shot first: a counter can't catch those |
 | They block | The guard break: an unblockable move, a grab or a downslam |
+| They use a move a guard doesn't stop (a grab, an unblockable it recognises) | No block: side dash across it, else back dash, else out of reach |
 | They are down | A move that hits downed targets |
 | They are in a counter stance | Nothing: it waits the stance out |
 | Someone was knocked into a wall and the game offers a wall combo | It takes the wall combo at once |
@@ -149,6 +150,8 @@ TSB's client turns every press into a message on the character's `Communicate` r
 | Jump | The humanoid's `Jump` | |
 
 **Why it often didn't block (fixed in 2.5.1).** The game throws away a block press that arrives during a punch's end lag or a hit reaction. Its own client re-sends the press every frame until the character is blocking. The script used to send it once, so the guard often never came up and only the counter answered their punches. It now re-sends until the game's `Blocking` attribute is set. **Copy diagnostics** shows how many guards really came up.
+
+**Seeing their attacks on screen (2.6).** A red highlight marks whoever is attacking the AI, and a red line shows the path of a thrown object it sees coming. Both fade after a third of a second. The label names the move when it knows it, for example `sees: Shove (can't be blocked)`. Switch them off with **Combat → Show detected attacks**.
 
 **Seeing their punches.** A punch is read from its animation id when known, and also from the `M1ing` marker the game puts on a punching character, so punches are seen for characters whose ids aren't in the table. The label over the AI's head says what it reads from its target: `sees: punch 2`, `sees: counter stance`, `sees: blocking`.
 
@@ -327,11 +330,11 @@ Latest results, at 90 ms simulated ping:
 
 | Check | Result |
 |---|---|
-| Brain spec (Luau) | 486 passed, 0 failed |
+| Brain spec (Luau) | 494 passed, 0 failed |
 | Roblox run: normal start on PC | 143 passed, 0 failed |
 | Roblox run: phone, no WindUI, controls fighting back | 48 passed, 0 failed |
 | Roblox run: start-up breaks halfway | 13 passed, 0 failed |
-| Real-game fight scenarios (9) | 56 passed, 0 failed |
+| Real-game fight scenarios (9) | 59 passed, 0 failed |
 | Normal gauntlet, 12 seeds (the test requires all wins) | 12 of 12 won |
 | Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 11 of 12 won |
 | Brutal gauntlet (two bots attack at once, tougher bots) | 0 of 12 won |

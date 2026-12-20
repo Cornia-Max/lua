@@ -1319,5 +1319,38 @@ do
   check("the label says what it reads", b2:update(snap(9, me(), { punch(9) }), 0.05).debug.sees == "punch 1")
 end
 
+
+-- 43. a move a guard doesn't stop is dodged, not blocked
+do
+  local function shove(extra)
+    local e = { action = "skill", attacking = true, attackKind = "melee", attackRange = 6, actionT = 0, actionSure = true,
+                attackUnblockable = true, moveName = "Shove", look = { x = 0, z = 1 } }
+    if extra then for k, val in pairs(extra) do e[k] = val end end
+    return foe(1, 0, -4, e)
+  end
+  local b = Brain.new({ seed = 1301, reactChance = 1, reactionTime = 0, autoCounter = false })
+  local r = b:update(snap(0.05, me(), { shove() }), 0.05)
+  check("unblockable move: not blocked", r.block ~= true, r.state)
+  check("unblockable move: side dash out", r.dash == "left" or r.dash == "right", tostring(r.dash) .. " " .. r.reason)
+  check("it names the move", string.find(r.reason, "Shove", 1, true) ~= nil, r.reason)
+  check("the label says it can't be blocked", r.debug and string.find(tostring(r.debug.sees), "can't be blocked", 1, true) ~= nil,
+    r.debug and r.debug.sees)
+  -- side dash spent: back dash; both spent: walk out of reach, still no guard
+  local b2 = Brain.new({ seed = 1302, reactChance = 1, reactionTime = 0, autoCounter = false })
+  b2.ready.side = 99
+  local r2 = b2:update(snap(0.05, me(), { shove() }), 0.05)
+  check("side dash spent: back dash", r2.dash == "back" and r2.block ~= true, tostring(r2.dash))
+  local b3 = Brain.new({ seed = 1303, reactChance = 1, reactionTime = 0, autoCounter = false })
+  b3.ready.side, b3.ready.front = 99, 99
+  local r3 = b3:update(snap(0.05, me(), { shove() }), 0.05)
+  check("no dash left: backs out, no guard", r3.block ~= true and r3.move.z > 0.5, r3.state .. " " .. r3.move.z)
+  -- the host knows who the danger is (for the on-screen marks)
+  check("intent names the attacker", r.threat == "unblock" and r.threatId == 1)
+  -- a blockable move from the same spot is still blocked
+  local b4 = Brain.new({ seed = 1304, reactChance = 1, reactionTime = 0, autoCounter = false, autoDash = false })
+  local r4 = b4:update(snap(0.05, me(), { shove({ attackUnblockable = false, moveName = "Consecutive Punches" }) }), 0.05)
+  check("a blockable move is blocked", r4.block == true, r4.state)
+end
+
 print(string.format("brain spec: %d passed, %d failed", passed, failed))
 if failed > 0 then error("brain spec failed") end
