@@ -34,7 +34,7 @@ if [ -f tests/roblox_mock.luau ]; then
   luau build/roblox_mock_fallback.luau | quiet; test "${PIPESTATUS[0]}" -eq 0
 
   echo "== real-game fights: unknown animations, hit reactions, a blocker, effects =="
-  for sc in still spam nonstop strafe watcher blocker effects known; do
+  for sc in still spam nonstop strafe watcher blocker effects known messages; do
     { echo "MockScenario = '$sc'; MockTSB = true"
       cat tests/roblox_mock.luau UndyingHeroAI.lua tests/roblox_mock_steps_fight.luau; } > build/roblox_mock_fight.luau
     luau build/roblox_mock_fight.luau | quiet; test "${PIPESTATUS[0]}" -eq 0

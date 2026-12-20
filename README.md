@@ -83,6 +83,31 @@ Some things it now reads exactly, with no guessing: every character's M1 animati
 
 To add more ids, see **Teaching it TSB's animations** below.
 
+## How its presses reach the game
+
+Up to version 2.3 every press was a simulated click or key. Reading a decompiled copy of TSB's own client showed why that fails for some people:
+
+- the game only counts a click as a punch when nothing on screen is under it;
+- the dash reads which movement key is held at that moment;
+- on some devices simulated clicks and keys don't reach the game at all.
+
+When that happens the AI can still walk (it moves the character directly), so it walks up to people and hovers there without punching, dashing or blocking.
+
+TSB's client turns every press into a message on the character's `Communicate` remote; that is how the game's own gamepad and phone buttons work. From 2.4 the AI sends those messages itself:
+
+| Action | What is sent | Fallback |
+|---|---|---|
+| Punch | `LeftClick`, then `LeftClickRelease` | Clicks and taps, if 6 punches start no punch animation |
+| Block | `KeyPress F` / `KeyRelease F`, and the simulated key as well | |
+| Moves 1-4 | The move's own Tool (`Console Move`) | The move keys, if 3 moves start no animation |
+| Awakening | `KeyPress G` | The key, in a game without the remote |
+| Dash | A simulated `Q` with the direction key held, because the game's own dash code moves the character | A dash message plus a push, after two dashes that didn't happen |
+| Jump | The humanoid's `Jump` | |
+
+Every dash is checked: the game marks a dashing character, and a dash is much faster than a run. The **Debug** tab has the three method menus, and **Copy diagnostics** shows which route is in use and how many messages went out.
+
+The message formats come from the decompiled client and from public bots that use them. They are not verified by me in the live game, and a game update can change them; the fallbacks are there for that.
+
 ## If it switches itself off
 
 Up to version 2.2 it could switch itself off in two ways. Both are fixed:
@@ -247,7 +272,7 @@ This runs:
   - a normal start on PC
   - a phone where WindUI can't be downloaded and the game's own controls fight the AI's movement
   - a start-up that breaks halfway, to check the error box and the clean-up
-- eight real-game fight scenarios in the Roblox mock (see below)
+- nine real-game fight scenarios in the Roblox mock (see below)
 - the headless gauntlet
 
 Latest results, at 90 ms simulated ping:
@@ -258,9 +283,9 @@ Latest results, at 90 ms simulated ping:
 | Roblox run: normal start on PC | 143 passed, 0 failed |
 | Roblox run: phone, no WindUI, controls fighting back | 48 passed, 0 failed |
 | Roblox run: start-up breaks halfway | 13 passed, 0 failed |
-| Real-game fight scenarios (8) | 41 passed, 0 failed |
+| Real-game fight scenarios (9) | 52 passed, 0 failed |
 | Normal gauntlet, 12 seeds (the test requires all wins) | 12 of 12 won |
-| Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 11 of 12 won |
+| Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 10 of 12 won |
 | Brutal gauntlet (two bots attack at once, tougher bots) | 0 of 12 won |
 | Brain cost | about 0.45 ms per update in Fengari |
 | Prediction A/B at 150 ms ping, 16 seeds | Bullets hit 78% with prediction on vs 76% off; skills 50.5% vs 47.6% (measured on version 2.2) |
@@ -279,6 +304,7 @@ The arena tells the brain exactly what every bot is doing. The real game doesn't
 | `blocker`: punches do no damage | jumps for the downslam | the same, and it reads the guard from the missing damage |
 | `effects`: tornadoes and craters on the ground | 2 of 11 checks passed | 11 of 11 |
 | `known`: a counter stance, a block and an M1 played with their real ids, and a counter marker | not run (2.2 has no id table) | 9 of 9: no punch into the stance or the marker, guard up on their M1, guard break on their block |
+| `messages`: simulated clicks and keys never reach the game | 0 punches landed, 0 guards, 0 moves, 0 dashes (it sent 54 screen clicks that went nowhere; measured on 2.3.1) | 28 punches landed, guards and moves go through, dashes switch to the message route, no screen click used (2.4) |
 
 Both columns come from running the same test file against each version. The enemy in these fights doesn't hit back for damage, so they show whether the AI attacks and moves correctly, not whether it wins.
 
@@ -318,7 +344,7 @@ The breakdown of what hit the punch trap AI found two problems, both now fixed:
 
 Version 2.3 against the old movement and targeting settings (`standoff` on, `directClose` off, `stickyTarget` off), 30 fights: the new defaults won 17, the old settings 13.
 
-On Hard, version 2.3 wins 11 of 12 (2.2 won 9). With 12 seeds, runs swing by about two wins, so that is not a clear gain. Brutal still beats it every time: two bots attacking at once is its weakest spot.
+On Hard, version 2.4 wins 10 of 12 (2.2 won 9). With 12 seeds, runs swing by about two wins, so that is not a clear gain. Brutal still beats it every time: two bots attacking at once is its weakest spot.
 
 The prediction gain is real but small, because the arena's bots move predictably. The arena is a test bed and not the real game: TSB's hitboxes, animation ids and timings differ, so tune the AnimDB and the cooldowns in `Brain.KITS` against the real game.
 

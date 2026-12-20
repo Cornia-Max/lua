@@ -215,7 +215,7 @@ end
 
 -- 16. bait a known counter user
 do
-  local b = Brain.new({ seed = 16, expBandit = false })
+  local b = Brain.new({ seed = 16, expBandit = false, baitCounters = true })
   b:update(snap(0, me(), { foe(1, 0, -9, { action = "counter", countering = true }) }), 0.05)
   b:update(snap(0.8, me(), { foe(1, 0, -9) }), 0.05)
   -- counter is now on their (estimated) cooldown -> not baiting

@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   UNDYING HERO AI  ::  an AI that plays The Strongest Battlegrounds
-  Version 2.3.1-exp   (single-file build)
+  Version 2.4.0-exp   (single-file build)
 ================================================================================
 
   WHAT THIS IS
@@ -93,6 +93,28 @@
     tables and public scripts (December 2026) and change with game updates.
     To add more: Debug tab -> Animation Logger, then AnimDB near the top of
     the RUNTIME section.
+
+  HOW ITS PRESSES REACH THE GAME (new in 2.4)
+    Up to 2.3 every press was a simulated click or key. TSB's own client
+    only counts a click as a punch when nothing on screen is under it, and
+    on some devices simulated input doesn't reach the game at all: the AI
+    then walks up to people and does nothing. That is what "it hovers and
+    never punches, dashes or dodges" was.
+    TSB's client turns every press into a message on the character's
+    "Communicate" remote (read from a decompiled copy of the client; it is
+    how the game's own gamepad and phone buttons work). The AI now sends:
+      punch      LeftClick / LeftClickRelease
+      block      KeyPress F / KeyRelease F  (and the simulated key as well)
+      moves      the move's own Tool ("Console Move")
+      awakening  KeyPress G
+    Dashes still use a simulated Q, because the game's own dash code moves
+    the character; each dash is checked (the game marks a dashing character,
+    and a dash is fast), and after two that didn't happen dashes switch to a
+    dash message plus a push. Jumping sets the humanoid's Jump directly.
+    If punches sent as messages start no punch animation, the M1 watchdog
+    falls back to clicks and taps; moves fall back to the keys the same way.
+    Debug tab: M1 method, Block / moves / awakening, Dash method. Copy
+    diagnostics shows which route is in use and how many messages went out.
 
   IT USED TO SWITCH ITSELF OFF
     Two causes, both fixed: its own punch click could land on the open menu
@@ -226,7 +248,7 @@ local Brain = (function()
 --@@BRAIN_BEGIN
 local Brain = {}
 Brain.__index = Brain
-Brain.VERSION = "2.3.1-exp"
+Brain.VERSION = "2.4.0-exp"
 
 local sqrt, abs, floor, exp, log = math.sqrt, math.abs, math.floor, math.exp, math.log
 local cos, sin = math.cos, math.sin
@@ -856,6 +878,7 @@ Brain.DEFAULTS = {
   flankGuard = true,       -- two on one: back out until both are in front before attacking
   punchTrap = false,       -- PUNCH TRAP mode: glue to them, 3 M1s -> downslam -> dash into the wake-up, repeat
   neverIdle = true,        -- in punching range with nothing to do for a quarter second: punch
+  baitCounters = false,    -- feint in and out to draw a ready counter before attacking (hovers; off: it reacts to the stance instead)
   baitLimit = 1.2,         -- seconds to feint for their counter before going in anyway
   patience = 1.5,          -- seconds to wait at range with nothing thrown before walking in
   stickyTarget = true,     -- stay on the one we're fighting instead of re-picking all the time
@@ -1501,7 +1524,8 @@ function Brain:_perceive(snap, me, now)
             if now - (m.hitByMeT or -100) < 0.4 and not o.ragdolled then
               o.stunned = true
               o.attacking, o.attackKind = false, nil
-            elseif (m.noDmg or 0) >= 2 and now - (m.noDmgT or -100) < 1.0 and not o.ragdolled and f > 0.3 then
+            elseif (m.noDmg or 0) >= 2 and (m.noDmg or 0) <= 5 and now - (m.noDmgT or -100) < 1.0
+                   and not o.ragdolled and f > 0.3 then
               o.blocking = true
               o._blockGuess = true
             end
@@ -2554,7 +2578,7 @@ function Brain:_trap(it, me, tgt, free, now, lat)
   -- they can't): the opener or a wake-up dash would feed it. Bait it out first
   -- (feint in and out, poke from range), for a few seconds at most.
   local m = tgt._m
-  if m and m.hasCounter and self:_up(m, "counter") and not tgt.stunned and cfg.expEnemyModel
+  if cfg.baitCounters and m and m.hasCounter and self:_up(m, "counter") and not tgt.stunned and cfg.expEnemyModel
      and now >= (self.noBaitUntil or 0) then
     if self.baitTarget ~= tgt.id or now - (self.baitLast or -100) > 1.5 then
       self.baitTarget, self.baitSince = tgt.id, now
@@ -2855,8 +2879,8 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
   -- their counter is up: bait it out instead of walking into it. Only for a
   -- few seconds: someone who never throws it would keep the AI hovering out
   -- of reach doing nothing, so after that it goes in anyway.
-  if cfg.expEnemyModel and counterUp and d < 12 and not tgt.attacking and not tgt.ragdolled and not tgt.stunned
-     and now >= (self.noBaitUntil or 0) then
+  if cfg.baitCounters and cfg.expEnemyModel and counterUp and d < 12 and not tgt.attacking and not tgt.ragdolled
+     and not tgt.stunned and not tgt.blocking and now >= (self.noBaitUntil or 0) then
     if self.baitTarget ~= tgt.id or now - (self.baitLast or -100) > 1.5 then
       self.baitTarget, self.baitSince = tgt.id, now
     end
@@ -3833,7 +3857,9 @@ local function main()
     WallScan = true,                    -- raycasts for wall-combo routing
     AuraDetect = true,                  -- spot awakened enemies by their aura effects
     TakeOverOnMove = true,              -- pressing W/A/S/D/Space yourself pauses the AI
-    M1Method = "Mouse click",           -- how M1 is pressed: "Mouse click", "Touch tap" or "Both"
+    M1Method = "Game message",          -- how M1 is pressed: "Game message", "Mouse click", "Touch tap" or "Both"
+    InputMethod = "Auto",               -- block / moves / awakening: "Auto" (game messages when the game has them), "Game messages", "Simulated keys"
+    DashMethod = "Keys",                -- "Keys" (the game's own dash on a simulated Q) or "Message" (dash message + a push); switches by itself
     M1AutoFix = true,                   -- presses that never start an animation: try the next M1 method
     HighlightTarget = true,
     Overlay = true,
@@ -3966,6 +3992,7 @@ local function main()
     prevCamType = nil,
     directorSide = 1,
     natCam = { turning = false, reactAt = nil, speed = 0, offset = 0 },
+    moveProbe = { n = 0, at = nil },
     directorFlipAt = 0,
     awakenedUntil = 0,
     ping = 0,
@@ -4034,8 +4061,80 @@ local function main()
   local VK = { Q = 0x51, F = 0x46, G = 0x47, W = 0x57, A = 0x41, S = 0x53, D = 0x44,
                One = 0x31, Two = 0x32, Three = 0x33, Four = 0x34, Space = 0x20 }
 
+  -- GAME MESSAGES. TSB's own client turns every press into a message on the
+  -- character's "Communicate" remote: LeftClick, KeyPress, a move by its
+  -- tool. That is how the game's gamepad and phone buttons work in its own
+  -- code (read from a decompiled copy of the client). Sending the same
+  -- messages doesn't depend on where the screen is clicked, on a button
+  -- being under the click, or on the executor's simulated keyboard, which on
+  -- some devices never reaches the game: the AI then walks and does nothing.
+  local Remote = {}
+  function Remote.get()
+    local r = nil
+    pcall(function()
+      local char = LocalPlayer.Character
+      local c = char and char:FindFirstChild("Communicate")
+      if c and c:IsA("RemoteEvent") then r = c end
+    end)
+    return r
+  end
+  function Remote.send(msg)
+    local r = Remote.get()
+    if not r then return false end
+    State.msgSent = (State.msgSent or 0) + 1
+    return (pcall(function() r:FireServer(msg) end))
+  end
+  local function useMessages()
+    if Settings.InputMethod == "Simulated keys" then return false end
+    return Remote.get() ~= nil
+  end
+  local function keyCodeOf(name)
+    local kc = nil
+    pcall(function() kc = Enum.KeyCode[name] end)
+    return kc
+  end
+  -- a move's Tool (TSB gives every move as a Tool named after it)
+  local function moveTool(moveName)
+    if type(moveName) ~= "string" or moveName == "" then return nil end
+    local want = string.gsub(string.lower(moveName), "[^%w]", "")
+    local found = nil
+    pcall(function()
+      for _, holder in ipairs({ LocalPlayer:FindFirstChildOfClass("Backpack"), LocalPlayer.Character }) do
+        if holder and not found then
+          for _, c in ipairs(holder:GetChildren()) do
+            if c:IsA("Tool") then
+              local nm = c.Name
+              local okA, attr = pcall(function() return c:GetAttribute("Name") end)
+              if okA and type(attr) == "string" and attr ~= "" then nm = attr end
+              if string.gsub(string.lower(tostring(nm)), "[^%w]", "") == want
+                 or string.gsub(string.lower(c.Name), "[^%w]", "") == want then
+                found = c
+                break
+              end
+            end
+          end
+        end
+      end
+    end)
+    return found
+  end
+
   local function sendKey(down, name)
     Input.sentAt[name] = os.clock()
+    -- block and the awakening as game messages (movement keys, Q and Space
+    -- stay simulated keys: the game's own dash code reads which keys are held)
+    local K = Settings.Keys
+    if (name == K.Block or name == K.Ult) and useMessages() then
+      local kc = keyCodeOf(name)
+      if kc then
+        local msg = { Goal = down and "KeyPress" or "KeyRelease", Key = kc }
+        if down and name == K.Ult then
+          pcall(function() msg.MoveDirection = LocalPlayer.Character.Humanoid.MoveDirection end)
+        end
+        local sent = Remote.send(msg)
+        if sent and name == K.Ult then return end
+      end
+    end
     if VIM then
       local ok = pcall(function() VIM:SendKeyEvent(down, Enum.KeyCode[name], false, game) end)
       if ok then return end
@@ -4222,6 +4321,14 @@ local function main()
     return ok
   end
   function Input.click(force)
+    if Settings.M1Method == "Game message" and Remote.get() then
+      -- the same two messages the game's own gamepad / phone punch sends
+      if Remote.send({ Goal = "LeftClick", Mobile = true }) then
+        State.m1Msgs = (State.m1Msgs or 0) + 1
+        task.delay(0.05, function() Remote.send({ Goal = "LeftClickRelease", Mobile = true }) end)
+        return
+      end
+    end
     local x, y = clickPoint()
     if not x then
       -- our own menus cover every spot it could click. Hide the menu once;
@@ -4256,6 +4363,7 @@ local function main()
     State.selfClickBlind = blind
     State.selfClickAt, State.selfClickX, State.selfClickY = os.clock(), x, y
     local method = Settings.M1Method
+    if method == "Game message" then method = "Mouse click" end     -- no remote in this game: click instead
     local done = false
     if VIM and method ~= "Touch tap" then
       done = pcall(function() VIM:SendMouseButtonEvent(x, y, 0, true, game, 1) end)
@@ -4447,7 +4555,12 @@ local function main()
       info.anyT = now()
       pcall(function()
         -- a one-shot that isn't a walk / jump / land: what a press looks like
-        if not trackObj.Looped and classifyByName(nameOf(trackObj)) ~= false then info.shotT = now() end
+        if not trackObj.Looped and classifyByName(nameOf(trackObj)) ~= false then
+          info.shotT = now()
+          -- one starting on us right after a move was sent: that move went through
+          local mp = State.moveProbe
+          if mp and mp.at and model == LocalPlayer.Character and now() - mp.at <= 0.7 then mp.seen = true end
+        end
       end)
       pcall(function()
         local root = model:FindFirstChild("HumanoidRootPart")
@@ -5344,6 +5457,17 @@ local function main()
     elseif dir == "right" then wx, wz, key = -fz, fx, K.Right
     elseif dir == "left" then wx, wz, key = fz, -fx, K.Left end
     State.dashHold = { x = wx, z = wz, untilT = now() + 0.18 }
+    State.dashTry = { t = now(), dir = dir }
+    if Settings.DashMethod == "Message" and Remote.get() then
+      -- The dash as a message (what the game's client sends after its own
+      -- dash code ran) plus the push that code would have given the character.
+      local kc = keyCodeOf(key)
+      Remote.send({ Dash = kc, Key = keyCodeOf(K.Dash), Goal = "KeyPress" })
+      local side = dir == "left" or dir == "right"
+      State.dashPush = { x = wx, z = wz, speed = side and 46 or 62, t0 = now(), dur = side and 0.26 or 0.36 }
+      hum:Move(Vector3.new(wx, 0, wz), false)
+      return
+    end
     local heldBefore = Input.held[key]
     -- hold the direction so the game reads it, then tap Q
     Input.down(key)
@@ -5386,21 +5510,44 @@ local function main()
     end
     if it.skill and K.Skills[it.skill] then
       local key = K.Skills[it.skill]
-      Input.tap(key, 0.06)
+      -- a move by its tool: fires whatever the "Auto Activate" setting is
+      local tool = nil
+      if useMessages() then tool = moveTool(it.skillName) end
+      -- (three moves in a row sent as messages with no animation starting on
+      -- us afterwards: that route isn't working here, go back to the keys)
+      local mp = State.moveProbe
+      if mp.at then
+        if mp.seen then mp.n = 0 else mp.n = mp.n + 1 end
+        mp.at, mp.seen = nil, false
+        if mp.n >= 3 and not State.moveViaKeys then
+          State.moveViaKeys = true
+          notify("Moves weren't starting", "Move messages aren't working here: using the move keys instead")
+        end
+      end
+      if State.moveViaKeys then tool = nil end
+      local function pressMove()
+        if tool and tool.Parent ~= nil and Remote.send({ Tool = tool, Goal = "Console Move" }) then
+          State.moveMsgs = (State.moveMsgs or 0) + 1
+          mp.at = t
+          return
+        end
+        Input.tap(key, 0.06)
+      end
+      pressMove()
       State.lastActionT = t
       State.lastActionKind = "skill"
       State.lastSkillT = t
       State.lastBigMove = t
       State.lastSkill = { slot = it.skill, t = t, name = it.skillName }
-      if Settings.MoveClick then
+      if Settings.MoveClick and not tool then
         -- TSB setting "Auto Activate" OFF: a move key only selects the move and
         -- the next click fires it
-        task.delay(0.08, function() Input.click() end)
+        task.delay(0.08, function() if State.enabled then Input.click() end end)
       end
       if it.repress then
         -- two-press moves (Doom Dive's dive, Expulsive Push's blast)
         task.delay(it.repress, function()
-          if State.enabled then Input.tap(key, 0.06) end
+          if State.enabled then pressMove() end
         end)
       end
       if it.awakeEnds then State.awakenedUntil = t + 1.0 end
@@ -5429,6 +5576,9 @@ local function main()
       local own = State.tracks[char]
       local prev = State.lastClickT
       local shot = own and own.shotT or -10
+      -- the game marks a punching character with an "M1ing" child
+      local okM, since = pcall(function() return select(2, marker(char, "M1ing")) end)
+      if okM and type(since) == "number" and since > shot then shot = since end
       if t - prev > 2.5 then
         p.n = 0
       elseif shot >= prev - 0.02 and shot <= prev + 0.5 then
@@ -5440,10 +5590,11 @@ local function main()
       State.lastActionT = t
       State.lastActionKind = "m1"
       State.lastClickT = t
-      if Settings.M1AutoFix and p.n >= 6 and p.tries < 2 then
+      if Settings.M1AutoFix and p.n >= 6 and p.tries < 3 then
         -- one input at a time first: "Both" can land as two punches
-        local nextMethod = { ["Mouse click"] = "Touch tap", ["Touch tap"] = "Both", ["Both"] = "Mouse click" }
-        Settings.M1Method = nextMethod[Settings.M1Method] or "Touch tap"
+        local nextMethod = { ["Game message"] = "Mouse click", ["Mouse click"] = "Touch tap", ["Touch tap"] = "Both",
+                             ["Both"] = "Game message" }
+        Settings.M1Method = nextMethod[Settings.M1Method] or "Mouse click"
         p.tries = p.tries + 1
         p.since, p.n = t, 0
         notify("M1 wasn't landing", "Switched M1 method to " .. Settings.M1Method .. " (Debug tab)")
@@ -5635,14 +5786,56 @@ local function main()
 
   -- Runs right after the default controls each frame, so the AI's movement
   -- wins even when the controls module couldn't be paused.
+  -- Did the dash we asked for happen? The game marks a dashing character with
+  -- an "InDash" child, and a dash is far faster than a run. Two asked-for
+  -- dashes in a row that never happened: the simulated keys aren't reaching
+  -- the game, so dashes switch to the message route.
+  local function checkDash(char, root)
+    local dt = State.dashTry
+    if not dt then return end
+    local age = now() - dt.t
+    local v = root.AssemblyLinearVelocity
+    local fast = finite(v.X) and finite(v.Z) and math.sqrt(v.X * v.X + v.Z * v.Z) > 34
+    if char:FindFirstChild("InDash") or (fast and not State.dashPush) then
+      State.dashTry = nil
+      State.dashFails = 0
+      State.dashesSeen = (State.dashesSeen or 0) + 1
+    elseif age > 0.4 then
+      State.dashTry = nil
+      if Settings.DashMethod == "Keys" then
+        State.dashFails = (State.dashFails or 0) + 1
+        if State.dashFails >= 2 and Remote.get() then
+          Settings.DashMethod = "Message"
+          State.dashFails = 0
+          notify("Dash wasn't happening", "Simulated keys aren't reaching the game: dashes now go as game messages")
+        end
+      end
+    end
+  end
+
   local function moveStep()
     if not State.enabled then return end
     local it = State.intent
     if not it then return end
-    local _, hum, root = getChar()
+    local char, hum, root = getChar()
     if not hum then return end
     applyMovement(it, hum)
     applyFacing(it, hum, root)
+    pcall(checkDash, char, root)
+    local push = State.dashPush
+    if push then
+      local k = (now() - push.t0) / push.dur
+      if k >= 1 or not finite(k) then
+        State.dashPush = nil
+      else
+        -- fast at the start, easing off, like the game's own dash
+        local sp = push.speed * (1 - 0.55 * k)
+        pcall(function()
+          local vy = root.AssemblyLinearVelocity.Y
+          root.AssemblyLinearVelocity = Vector3.new(push.x * sp, vy, push.z * sp)
+        end)
+      end
+    end
   end
 
   local function setEnabled(on, message, force)
@@ -6062,6 +6255,10 @@ local function main()
       "VirtualInputManager: " .. tostring(VIM ~= nil) .. "   controls module: " .. tostring(Controls and true or false),
       "AI on: " .. tostring(State.enabled) .. "   runtime errors: " .. State.errors .. "   last: " .. tostring(State.lastError),
       "last switched off by: " .. tostring(State.offWhy or "-"),
+      "game remote (Communicate): " .. tostring(Remote.get() ~= nil) .. "   M1 method: " .. tostring(Settings.M1Method)
+        .. "   dash method: " .. tostring(Settings.DashMethod) .. "   messages sent: " .. tostring(State.msgSent or 0)
+        .. " (punches " .. tostring(State.m1Msgs or 0) .. ", moves " .. tostring(State.moveMsgs or 0) .. ")   dashes seen: "
+        .. tostring(State.dashesSeen or 0),
       "on/off history: " .. table.concat(State.toggleLog or {}, " | ") .. "   rapid flips dropped: " .. tostring(State.flapsDropped or 0),
       "start-up: " .. table.concat(Boot.log, " > "),
     }, "\n")
@@ -6336,6 +6533,7 @@ local function main()
     brainToggle(Combat, "Use Awakening (G)", "Awaken when the bar is full", "useUltimate")
     brainToggle(Combat, "Combo Techs", "Twisted dash, extenders and loops", "useTechs")
     brainToggle(Combat, "Walk straight in", "Inside 12 studs go straight at the target: no strafing, no circling", "directClose")
+    brainToggle(Combat, "Bait counters first", "Feint in and out for a moment to draw a ready counter before attacking. Looks like hovering: off by default (it stops when it sees the stance instead)", "baitCounters")
     brainToggle(Combat, "Keep-distance tactics", "Old behaviour: wait 6 to 14 studs out for some of the fight. Circles out of reach against real players: off by default", "standoff")
     brainToggle(Combat, "Downslams", "3 M1s, jump, M1: knocks them down and goes through block", "useDownslam")
     brainToggle(Combat, "Curved forward dash", "Forward dashes arc in from the side instead of a straight line", "curveDash")
@@ -6479,13 +6677,26 @@ local function main()
     Debug:Section({ Title = "Input test" })
     Debug:Paragraph({ Title = "Does the game feel the AI's presses?",
       Desc = "Each button presses one control once. If your character doesn't react, that input doesn't reach the game on this device: try the other M1 method, or tell whoever gave you the script." })
-    Debug:Dropdown({ Title = "M1 method", Values = { "Mouse click", "Touch tap", "Both" }, Value = Settings.M1Method,
+    Debug:Dropdown({ Title = "M1 method", Desc = "Game message: the punch message the game's own gamepad / phone button sends (works on every device). The others click or tap the screen",
+      Values = { "Game message", "Mouse click", "Touch tap", "Both" }, Value = Settings.M1Method,
       Callback = function(v)
         if type(v) == "table" then v = v[1] or v.Title end
-        if v == "Mouse click" or v == "Touch tap" or v == "Both" then
+        if v == "Game message" or v == "Mouse click" or v == "Touch tap" or v == "Both" then
+          if v ~= Settings.M1Method then State.m1Probe.tries = 3 end     -- your pick: stop switching it
           Settings.M1Method = v
-          State.m1Probe.tries = 2      -- your pick: stop switching it
         end
+      end })
+    Debug:Dropdown({ Title = "Block / moves / awakening", Desc = "Auto: game messages when the game has them, else simulated keys",
+      Values = { "Auto", "Game messages", "Simulated keys" }, Value = Settings.InputMethod,
+      Callback = function(v)
+        if type(v) == "table" then v = v[1] or v.Title end
+        if v == "Auto" or v == "Game messages" or v == "Simulated keys" then Settings.InputMethod = v end
+      end })
+    Debug:Dropdown({ Title = "Dash method", Desc = "Keys: the game's own dash on a simulated Q. Message: dash message plus a push. Switches to Message by itself when dashes don't happen",
+      Values = { "Keys", "Message" }, Value = Settings.DashMethod,
+      Callback = function(v)
+        if type(v) == "table" then v = v[1] or v.Title end
+        if v == "Keys" or v == "Message" then Settings.DashMethod = v end
       end })
     Debug:Toggle({ Title = "Switch M1 method when M1 isn't landing", Desc = "After 6 presses with no punch animation, try the next method",
       Value = Settings.M1AutoFix, Callback = function(v) Settings.M1AutoFix = v and true or false end })

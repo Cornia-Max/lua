@@ -10,6 +10,7 @@
 --   blocker  stands there blocking: punches do no damage
 --   effects  effects on the ground: which are dangers, which are not
 --   known    animations and markers known by id: counter stance, block, their M1
+--   messages simulated clicks and keys never reach the game: fights through the game's own input messages
 
 local passed, failed = 0, 0
 local SCEN = MockScenario or "spam"
@@ -109,6 +110,114 @@ if SCEN == "effects" then
   out = math.sqrt(out.X * out.X + out.Z * out.Z)
   check("inside an enemy's tornado: gets out", sawEvade)
   check("ends up clear of it", out > 6, out)
+elseif SCEN == "messages" then
+  ----------------------------------------------------------------------------
+  -- A device where simulated clicks and keys never reach the game (they are
+  -- sent, nothing happens). The game still takes its own input messages on
+  -- the character's "Communicate" remote: the AI has to fight through those.
+  local msgs = {}
+  local remote = NewInstance("RemoteEvent", "Communicate")
+  rawset(remote, "FireServer", function(_, msg) msgs[#msgs + 1] = msg end)
+  MyChar:Add(remote)
+  local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+  if not bp then
+    bp = NewInstance("Backpack", "Backpack")
+    LocalPlayer:Add(bp)
+  end
+  local toolNames = {}
+  for _, mv in ipairs(api.brain.kit.moves) do
+    bp:Add(NewInstance("Tool", mv.name))
+    toolNames[mv.name] = true
+  end
+  local enemyChar, enemyRoot, enemyHum, enemyAnimator = addPlayer("Rival", Vector3.new(0, 3, -30))
+  local seen, landed, releases, blocks, blockUps, moves, dashMsgs = 0, 0, 0, 0, 0, 0, 0
+  local lastHit = -10
+  local function flat()
+    local d = enemyRoot.Position - MyRoot.Position
+    return math.sqrt(d.X * d.X + d.Z * d.Z)
+  end
+  local function world()
+    for i = seen + 1, #msgs do
+      local m = msgs[i]
+      if m.Goal == "LeftClick" and m.Mobile == true then
+        -- the game punches: our own M1 animation plays, and it lands if they're in reach
+        pcall(function()
+          MyHum:FindFirstChildOfClass("Animator").AnimationPlayed:Fire(NewTrack("rbxassetid://10469493270", 0.9))
+        end)
+        if flat() < 5.5 then
+          landed = landed + 1
+          enemyHum.Health = math.max(1, enemyHum.Health - 3)
+          enemyAnimator.AnimationPlayed:Fire(NewTrack("rbxassetid://7770001", 0.4))
+          lastHit = MockTime
+        end
+      elseif m.Goal == "LeftClickRelease" then releases = releases + 1
+      elseif m.Goal == "KeyPress" and m.Dash ~= nil then dashMsgs = dashMsgs + 1
+      elseif m.Goal == "KeyPress" and m.Key == Enum.KeyCode.F then blocks = blocks + 1
+      elseif m.Goal == "KeyRelease" and m.Key == Enum.KeyCode.F then blockUps = blockUps + 1
+      elseif m.Goal == "Console Move" and m.Tool ~= nil and toolNames[m.Tool.Name] then
+        moves = moves + 1
+        -- the game performs the move: its animation plays on us
+        pcall(function()
+          MyHum:FindFirstChildOfClass("Animator").AnimationPlayed:Fire(NewTrack("rbxassetid://5550002", 1.0))
+        end)
+      end
+    end
+    seen = #msgs
+    -- the enemy walks in and swings a real M1 every 1.6 s when close
+    local to = MyRoot.Position - enemyRoot.Position
+    local d = flat()
+    local stunned = MockTime - lastHit < 0.5
+    if d > 3 and not stunned then
+      enemyRoot.CFrame = CFrame.lookAt(enemyRoot.Position + to.Unit * (10 / 60), MyRoot.Position)
+      enemyRoot.AssemblyLinearVelocity = to.Unit * 10
+    else
+      enemyRoot.CFrame = CFrame.lookAt(enemyRoot.Position, MyRoot.Position)
+      enemyRoot.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+    end
+    if d < 5.5 and not stunned and MockTime >= (NextSwing or 0) then
+      NextSwing = MockTime + 1.6
+      enemyAnimator.AnimationPlayed:Fire(NewTrack("rbxassetid://10469493270", 0.5))
+    end
+    -- we only move by Humanoid:Move (and by the dash push on our velocity)
+    local mv = MyHum.LastMove
+    if mv and mv.Magnitude > 0.01 then MyRoot.Position = MyRoot.Position + mv.Unit * (16 / 60) end
+  end
+  E["AI Enabled"]:Set(true)
+  local mouse0 = 0
+  for _, e in ipairs(VIMLog) do if e.kind == "mouse" then mouse0 = mouse0 + 1 end end
+  local pushed = false
+  for _ = 1, 60 * 14 do
+    RunFrames(1, world)
+    local v = MyRoot.AssemblyLinearVelocity
+    if math.sqrt(v.X * v.X + v.Z * v.Z) > 30 then pushed = true end
+  end
+  -- they get away to 16 studs a few times: it has to dash after them, and by
+  -- now it knows the simulated dash key does nothing
+  for _ = 1, 4 do
+    if dashMsgs >= 1 then break end
+    enemyRoot.CFrame = CFrame.lookAt(MyRoot.Position + Vector3.new(0, 0, -16), MyRoot.Position)
+    lastHit = MockTime
+    for _ = 1, 60 * 3 do
+      RunFrames(1, world)
+      local v = MyRoot.AssemblyLinearVelocity
+      if math.sqrt(v.X * v.X + v.Z * v.Z) > 30 then pushed = true end
+    end
+  end
+  local mouse1 = 0
+  for _, e in ipairs(VIMLog) do if e.kind == "mouse" then mouse1 = mouse1 + 1 end end
+  print(string.format("[messages] punches landed %d, releases %d, blocks %d / %d released, moves %d, dash messages %d, dash method %s, screen clicks %d",
+    landed, releases, blocks, blockUps, moves, dashMsgs, tostring(api.Settings.DashMethod), mouse1 - mouse0))
+  check("punches go out as the game's own punch message and land", landed >= 8, landed)
+  check("every punch is released", releases >= landed, releases)
+  check("no screen click is used for punching", mouse1 - mouse0 == 0, mouse1 - mouse0)
+  check("guards with the block message", blocks >= 1, blocks)
+  check("lets the guard go again", blockUps >= 1, blockUps)
+  check("moves are fired by their tool", moves >= 3, moves)
+  check("move messages kept (they start animations)", api.State.moveViaKeys ~= true)
+  check("dashes that don't happen switch to the message route", api.Settings.DashMethod == "Message", api.Settings.DashMethod)
+  check("a dash message was sent", dashMsgs >= 1, dashMsgs)
+  check("the dash pushes the character", pushed)
+  check("diagnostics show the input route", string.find(api.Diagnostics(), "game remote (Communicate): true", 1, true) ~= nil)
 elseif SCEN == "known" then
   ----------------------------------------------------------------------------
   -- animations and markers the script knows by id / name: read exactly, no guessing
