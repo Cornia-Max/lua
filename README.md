@@ -1,6 +1,6 @@
 # Undying Hero AI
 
-A Lua AI that plays the Undying Hero character in The Strongest Battlegrounds (Roblox), plus a 3D test arena where the same Lua brain fights waves of bots.
+A Lua AI that plays The Strongest Battlegrounds (Roblox), plus a 3D test arena where the same Lua brain fights waves of bots. It started as an Undying Hero AI, which is why the script keeps that name, but it now plays every character.
 
 Everything that runs in Roblox is one file: **`UndyingHeroAI.lua`**.
 
@@ -8,7 +8,7 @@ Everything that runs in Roblox is one file: **`UndyingHeroAI.lua`**.
 
 ## Running it
 
-Join a TSB server, pick Undying Hero, then run this in your executor (Delta included):
+Join a TSB server, pick any character, then run this in your executor (Delta included):
 
 ```lua
 loadstring(game:HttpGet("https://raw.githubusercontent.com/Cornia-Max/lua/refs/heads/claude/peaceful-heisenberg-0856ys/UndyingHeroAI.lua"))()
@@ -16,11 +16,11 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/Cornia-Max/lua/refs/h
 
 The one-line loader only works while this GitHub repository is public. If it gives an error such as `attempt to call a nil value`, the download failed: paste the file instead.
 
-Or paste the whole of `UndyingHeroAI.lua` into the executor. The one-line version is easier on a phone, where pasting a 3,700-line file can get cut off. The file's last line is a comment that starts with `-- END OF UndyingHeroAI.lua`. If your pasted copy doesn't end with that line, it was cut off and won't run.
+Or paste the whole of `UndyingHeroAI.lua` into the executor. The one-line version is easier on a phone, where pasting a 5,000-line file can get cut off. The file's last line is a comment that starts with `-- END OF UndyingHeroAI.lua`. If your pasted copy doesn't end with that line, it was cut off and won't run.
 
 While it starts, a small box at the top of the screen shows each step. Then:
 
-- **On every device,** a small panel of buttons appears on the left: **AI**, **FIGHT MODE**, **FRIEND MY TARGET**, **TARGET** and **OPEN / CLOSE MENU**. Drag it by its title, and press `-` to fold it to one line. You can hide it in **Main → On-screen buttons**.
+- **On every device,** a small panel of buttons appears on the left: **AI**, **FIGHT MODE**, **PUNCH TRAP**, **FRIEND MY TARGET**, **TARGET** and **OPEN / CLOSE MENU**. Drag it by its title, and press `-` to fold it to one line. You can hide it in **Main → On-screen buttons**.
 - **PC:** the WindUI window also opens. `RightShift` shows or hides it. On a phone, use the panel's menu button.
 - **If WindUI can't be downloaded** (it tries two sources), the button panel becomes the whole menu. It adds camera lock, a player picker, and add or remove friend.
 - **If anything fails during start-up,** a red box says which step failed and why. Press **Copy error** and send the text to whoever is helping you. Once it's running, **Debug → Copy diagnostics** gives the same kind of report.
@@ -32,8 +32,52 @@ To skip WindUI completely and use only the button panel, run `getgenv().UndyingH
 - **Controls the character.** Camera, movement, dash (Q), block (F), M1, moves 1 to 4 and Awakening (G). It presses keys through `VirtualInputManager`, the same way a player does.
 - **Detects nearby players and NPCs.** It reads their position, velocity, HP, animations and block/ragdoll state.
 - **Has a fight mode.** It locks the camera onto a target and fights it. With fight mode off, it only defends.
-- **WindUI window** with an on/off switch. `RightShift` shows or hides the window, `P` switches the AI on or off, and `K` switches fight mode. All three keys can be rebound. A small on-screen button panel does the same with taps, for phones.
+- **WindUI window** with an on/off switch. `RightShift` shows or hides the window, `P` switches the AI on or off, `K` switches fight mode and `T` switches punch trap mode. The keys can be rebound. A small on-screen button panel does the same with taps, for phones.
 - **Friends list.** Players you mark as friends are never targeted, never locked onto, and never hit by accident (see below).
+- **Knows every character.** It reads your character from the move tools in your backpack, and switches its move list when you change character or awaken. To force a character, use **Main → Character** or the panel's **CHAR** button (it cycles through all 13, then back to Auto).
+- **Knows the enemy's character too.** It reads their moves the same way. It knows who has a counter (and which counters bounce projectiles back), and when they awaken. It keeps away from an awakened enemy, and never hits a Serious Mode Strongest Hero or anyone with a Death Counter up.
+
+## Taking control back
+
+Press any of `W`, `A`, `S`, `D` or `Space` and the AI lets go straight away: you move, and it stops pressing keys. Press `P`, or tap the **AI** button, to hand it back. On a phone, tap **AI** to switch it off and on.
+
+## How it fights
+
+These are the TSB techniques it uses, from research on the wiki and the community. Each one has a switch in the **Combat** tab.
+
+- **Punches first up close.** Within punching range it throws M1s instead of a slow move, so a forward dash or M1 can't beat it to the hit.
+- **Dashes like a player.** Forward dash from 8 to 20 studs to close in, with a curve from the side. Side dash out of projectiles, grabs and incoming forward dashes. Armored back dash out of ultimates. Forward and back dash share a 5 s cooldown; side dash is 2 s.
+- **Reads forward dashes.** Someone dashing at it from up to 20 studs: it side dashes out of the line, or blocks if the side dash is spent. A forward dash ends in a punch that block stops.
+- **Blocks toward the danger.** Block only covers the front, so it turns to face the thrown object or the person swinging, even when that isn't its target.
+- **Thrown objects.** Trash cans and other loose parts flying at it are dodged like projectiles.
+- **Lingering effects.** It walks around tornadoes, coffins and other big lingering effects. If one holds it in place, it dashes out. Ragdolled inside one, it uses evasive.
+- **Breaks out of combos.** Evasive (ragdoll cancel: side + Q) as soon as it's knocked down near an enemy. A press that didn't take is tried once more.
+- **True downslams.** M1, M1, then the 3rd M1 with a jump on it, then the slam (the 4th M1, in the air). The slam lands before the 3rd hit's stun ends, so they can't ragdoll cancel it. On low ping it presses M1 then jump; on high ping, jump then M1. It goes through block, so it also uses it as a guard break.
+- **Never stands next to someone doing nothing.** It baits a counter for at most 3 s, and waits at range for at most 1.5 s, then goes in. In punching range with nothing to do for half a second, it punches.
+- **M1 watchdog.** If 6 punches in a row never start an animation on your character, the click isn't reaching the game, so it switches the M1 method (Mouse click → Both → Touch tap) and tells you. Picking a method yourself in the Debug tab turns this off. It also never skips a punch because the game's own buttons cover the screen (on phones that made it walk up to people and do nothing).
+- **Doesn't get sandwiched.** Two on one, when the second enemy comes from the side or behind, it backs out until both are in front before attacking again.
+- **Counters** with your character's counter move when a melee attack is coming, never into a projectile, and baits out the enemy's counter first.
+- **Respects ultimates.** It keeps away from awakened enemies until the awakening runs out, or awakens too.
+
+Side-dash jukes (dashing in and out of their forward-dash range) are a switch, off by default: in testing they lost more fights than they won (see **Tests**).
+
+## Punch trap mode
+
+Press `T`, tap **PUNCH TRAP**, or use **Main → PUNCH TRAP mode**. Turning it on also turns fight mode on. The AI stays glued to its target and tries to keep them in hitstun so they can't move, block or use a move:
+
+1. **The string.** A true downslam (M1, M1, M1 with a jump, slam). A plain 4th M1 would knock them away and free them. When the character has an extender ready, it bridges two strings with it and a forward dash first (for example Shove and a dash on The Strongest Hero).
+2. **While they're down,** it stands over them and uses a move that hits downed targets if it has one.
+3. **As they stand up** they get 0.5 s of stun immunity. In order, it tries:
+   - a downslam on the get-up frame, if its string is still at 3 (the upside-down ragdoll tech);
+   - a C-shaped forward dash, or a side dash, round to their back if they come up blocking (block only covers the front);
+   - a forward dash into them, which goes through the immunity;
+   - otherwise it guards until the immunity is over.
+4. **Their counter.** While their counter is ready and they're free to throw it, it baits it first (feints in and out, pokes from range) for up to 3 s. Once they're stunned they can't counter.
+5. **If they get out,** it chases with a forward dash.
+
+It doesn't kite at low HP in this mode. It still blocks, dodges and respects awakened enemies like the normal mode.
+
+How it did in testing, 40 fights each (see **Tests**): an even 20–20 against a copy of the AI with human-speed reactions (the normal mode went 23–17 there). Against a copy with perfect reactions it loses (13–27), because always pressing gets countered. So it's a mode for the video and for pressuring people, not the strongest setting.
 
 ## Friends
 
@@ -54,14 +98,14 @@ The file has two sections:
 - **Section 1, the brain.** Pure Lua between the `--@@BRAIN_BEGIN` and `--@@BRAIN_END` markers. It runs in Luau, Lua 5.1 and Lua 5.3.
 - **Section 2, the Roblox runtime.** It builds a snapshot of the world (you, every foe and projectiles) about 30 times a second. Then it calls `brain:update(snapshot, dt)` and turns the returned intent into camera, movement and key presses.
 
-The brain is a state machine: `SEEK → APPROACH → PRESSURE / COMBO / PUNISH / BAIT / KITE`, with `BLOCK`, `COUNTER`, `EVADE`, `BREAKOUT`, `GUARDBREAK`, `RECOVER` and `AWAKEN` as interrupts. The WindUI status line and the arena HUD both show the current state with a one-line reason, such as "their swing lands first: guard, then punish".
+The brain is a state machine: `SEEK → APPROACH → PRESSURE / COMBO / PUNISH / BAIT / KITE` (or `TRAP` in punch trap mode), with `BLOCK`, `COUNTER`, `EVADE`, `BREAKOUT`, `GUARDBREAK`, `REPOSITION`, `RECOVER` and `AWAKEN` as interrupts. The WindUI status line and the arena HUD both show the current state with a one-line reason, such as "their swing lands first: guard, then punish".
 
 - **Ping-compensated hit prediction.** It aims where the enemy's hitbox will be when the move lands, not where it is now. The lead time is live ping + move windup + projectile travel. The position comes from enemy velocity and acceleration, with separate models for dashes (exponential decay) and for ragdolled or stunned targets, and is capped at a plausible top speed. Projectile shots solve for the intercept point. It also tracks how uncertain that estimate is (σ, in studs).
 - **Local enemy model.** It reads enemy animations to track each enemy's evasive (about 20 s), counter and dash cooldowns on its own clock. It learns real cooldowns from observed reuse.
 - **When to do what:**
   - Bait a counter when the enemy has one ready.
   - Hold block when an attack is coming.
-  - Dump a full combo route (M1 ×3 → Grave Maker → dash → M1 ×3 → Point Blank) when the enemy's evasive is on cooldown.
+  - Dump a full combo route when the enemy's evasive is on cooldown. Each character has its own routes, built from its moves by role (counter, poke, gap closer, guard break, extender, finisher, OTG, breakout).
 - **Combo routes check cooldowns.** If a route's skill is on cooldown it falls back to a shorter route instead of stalling. A route stops as soon as the target blocks.
 
 ## Experimental systems
@@ -159,14 +203,51 @@ Latest results, at 90 ms simulated ping:
 
 | Check | Result |
 |---|---|
-| Brain spec (Luau) | 108 passed, 0 failed |
-| Roblox run: normal start on PC | 83 passed, 0 failed |
+| Brain spec (Luau) | 394 passed, 0 failed |
+| Roblox run: normal start on PC | 114 passed, 0 failed |
 | Roblox run: phone, no WindUI, controls fighting back | 43 passed, 0 failed |
 | Roblox run: start-up breaks halfway | 13 passed, 0 failed |
-| Normal gauntlet, 12 seeds (the test requires all wins) | 12 of 12 won; 32 of 32 in longer runs |
-| Hard gauntlet (full-strength bots plus a 3-bot boss squad) | about 20 of 32 won |
+| Normal gauntlet, 12 seeds (the test requires all wins) | 12 of 12 won |
+| Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 9 to 11 of 12 won, depending on the build |
+| Brutal gauntlet (two bots attack at once, tougher bots) | 1 of 12 won |
 | Brain cost | about 0.5 ms per update in Fengari |
 | Prediction A/B at 150 ms ping, 16 seeds | Bullets hit 78% with prediction on vs 76% off; skills 50.5% vs 47.6% |
+
+The arena's bots are simpler than a real player, so the harder checks matter more. `tests/arena_ab.mjs` runs three of them:
+
+- **`mirror`:** the AI against a copy of itself, 1-on-1, one setting changed. The opponent combos, dashes, reads dashes, counters and ragdoll-cancels, so it is the closest thing here to a skilled player. These fights use TSB's 0.5 s of stun immunity after getting up (a forward dash or a downslam goes through it).
+- **`gauntlet`:** the wave gauntlet on Normal, Hard or Brutal, with any settings.
+- **`pro`:** 1-on-1 against each bot type, tuned to react fast and forward dash a lot, with the AI's HP and punch speed. The AI wins all of these, so they are only a smoke test.
+
+```bash
+node tests/arena_ab.mjs mirror '{"juke":true}' '{}' 40
+node tests/arena_ab.mjs gauntlet '{"flankGuard":false}' brutal 12
+```
+
+Mirror results, 40 fights each, one setting changed on side A:
+
+| Side A | A won | B (defaults) won |
+|---|---|---|
+| Side-dash jukes on | 14 | 25 (1 draw) |
+| Forward-dash read off | 14 | 26 |
+| Downslams off | 14 | 26 |
+| Curved forward dash off | 17 | 23 |
+
+That's why jukes are off by default and the other three are on. Against a real person jukes might still bait a dash, so the switch stays.
+
+Punch trap, 40 fights each:
+
+| Side A | Side B | A won | B won |
+|---|---|---|---|
+| Punch trap | Normal AI with human-speed reactions (220 ms, notices 85% of attacks) | 20 | 20 |
+| Normal AI | The same human-speed copy | 23 | 17 |
+| Punch trap | Normal AI with full-speed reactions | 13 | 27 |
+
+The breakdown of what hit the punch trap AI found two problems, both now fixed:
+- it opened its strings into the enemy's counter, so it now baits a ready counter first;
+- it blocked an awakened move that is unblockable up close, so up-close moves from an awakened enemy are now dodged instead. The arena also wasn't telling the brain when an enemy was awakened; the Roblox runtime always did.
+
+On Hard, turning blocks toward the danger and the two-on-one rule took the AI from 6 of 12 to 11 of 12. Making the arena closer to TSB afterwards (jumping during an M1, the slam only on the 4th M1 in the air, no ragdoll cancel out of a true downslam) moved it to 9 of 12; with 12 seeds, runs swing by about two wins. Brutal still beats it: two bots attacking at once is its weakest spot.
 
 The prediction gain is real but small, because the arena's bots move predictably. The arena is a test bed and not the real game: TSB's hitboxes, animation ids and timings differ, so tune the AnimDB and the cooldowns in `Brain.KITS` against the real game.
 
@@ -179,4 +260,4 @@ The prediction gain is real but small, because the arena's bots move predictably
 | `arena/core.js` | Deterministic sim: physics, kits, bot AI, waves, simulated latency |
 | `arena/lua_bridge.js` | Runs the brain in Fengari and passes snapshots and intents between JavaScript and Lua |
 | `arena/brain_src.js` | Generated by `npm run build` from the brain section |
-| `tests/` | Luau brain spec, Roblox mocks, headless gauntlet |
+| `tests/` | Luau brain spec, Roblox mocks, headless gauntlet, `arena_ab.mjs` (mirror / gauntlet / pro A/B tool) |

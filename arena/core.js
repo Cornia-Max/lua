@@ -328,6 +328,10 @@
     // think = decision interval, react = how long an attack must be visible before they respond
     default: { think: 0.24, react: 0.14, block: 0.35, dodge: 0.25, counter: 0.5, evasive: 0.55, skill: 0.45 },
     champion: { think: 0.18, react: 0.1, block: 0.55, dodge: 0.35, counter: 0.6, evasive: 0.8, skill: 0.6 },
+    // 'pro' plays like a sweaty player: fast reactions, forward dashes from
+    // range (rush), blocks, counters and ragdoll-cancels almost every time.
+    // Picked with opts.botProfile = 'pro' (used by the pro duel test).
+    pro: { think: 0.1, react: 0.07, block: 0.6, dodge: 0.5, counter: 0.75, evasive: 0.9, skill: 0.6, rush: 0.65 },
   };
 
   const WAVES = [
@@ -555,13 +559,18 @@
       }
       if (tgt.armor > 0) dmg *= 0.5;
       dmg *= mul;
-      const armorHold = tgt.armor > 0 && !h.ragdoll;
+      // TSB: 0.5 s of stun immunity after getting up (opts.getupImmunity);
+      // a forward dash or a downslam goes through it
+      const immune = tgt.immuneUntil > this.time && h.name !== 'Dash' && h.name !== 'Downslam';
+      const armorHold = (tgt.armor > 0 && !h.ragdoll) || immune;
       if (!armorHold) {
         if (!(tgt.action && tgt.action.def && tgt.action.def.hyperArmor)) { tgt.action = null; }
         tgt.counterStance = 0;
         tgt.blockHeld = false;
+        const trueSlam = h.name === 'Downslam' && tgt.stun > 0;
         if (h.stun) tgt.stun = Math.max(tgt.stun, h.stun);
         if (h.ragdoll) {
+          if (trueSlam) tgt.noCancelUntil = this.time + h.ragdoll;
           tgt.ragdoll = Math.max(tgt.ragdoll, h.ragdoll);
           tgt.stun = 0;
           tgt.vx = dirX * (h.kb || 0); tgt.vz = dirZ * (h.kb || 0);
@@ -594,11 +603,11 @@
     }
 
     kill(tgt, att, h) {
-      if (tgt === this.agent && tgt.awakened > 0 && !tgt.revived) {
+      if (tgt.kitId === 'hero' && tgt.awakened > 0 && !tgt.revived) {
         // Death awakening: the body reassembles once per life
         tgt.revived = true;
         tgt.hp = tgt.maxHp; tgt.ragdoll = 0; tgt.stun = 0; tgt.iframes = 1.6; tgt.action = null;
-        this.metrics.revives++;
+        if (tgt === this.agent) this.metrics.revives++;
         this.fx('revive', tgt.x, 0, tgt.z, { r: 10 });
         this.log('UNDYING: the AI reassembled itself', 'revive');
         this.aoe(tgt, tgt.x, tgt.z, 10, { dmg: 25, ragdoll: 1.4, kb: 40, up: 18, blockable: false, hitsRagdoll: true, kind: 'melee', counterable: false, name: 'Death Awakening' }, null);
@@ -689,7 +698,7 @@
           pos: { x: e.x, y: e.y + 3, z: e.z }, vel: { x: e.vx, y: e.vy, z: e.vz }, look: { x: e.fx, z: e.fz },
           hp: Math.max(0, e.hp), maxHp: e.maxHp, dead: e.dead,
           action: this.actionToken(e), attacking: !!th, blocking: e.blockHeld,
-          ragdolled: e.ragdoll > 0, stunned: e.stun > 0, countering: e.counterStance > 0,
+          ragdolled: e.ragdoll > 0, stunned: e.stun > 0, countering: e.counterStance > 0, awakened: e.awakened > 0,
           recovering: !!(e.action && !th && e.action.kind !== 'dash' && e.action.kind !== 'm1' && e.counterStance <= 0),
         };
         if (th) { o.attackKind = th.kind; o.attackRange = th.range; }
@@ -744,7 +753,8 @@
       if (f.dead) { this.consume(it); return; }
       if (f.ragdoll > 0) {
         f.blockHeld = false;
-        if (it.evasive && this.ready(f, 'evasive') && f.ragdoll < 98) {
+        // TSB true downslam: a slam that landed inside the M1 stun can't be cancelled
+        if (it.evasive && this.ready(f, 'evasive') && f.ragdoll < 98 && !(f.noCancelUntil > this.time)) {
           this.spend(f, 'evasive', 20);
           f.ragdoll = 0; f.iframes = 0.45; f.evasiveT = this.time;
           f.vx *= 0.1; f.vz *= 0.1; f.vy = Math.max(f.vy, 10);
@@ -753,12 +763,18 @@
         } else {
           f.ragdoll -= dt;
           if (f.ragdoll <= 0 && !f.grounded) f.ragdoll = 0.02;
-          if (f.ragdoll <= 0) { f.ragdoll = 0; f.stun = Math.max(f.stun, 0.12); }
+          if (f.ragdoll <= 0) {
+            f.ragdoll = 0; f.stun = Math.max(f.stun, 0.12);
+            if (this.opts.getupImmunity) f.immuneUntil = this.time + 0.12 + this.opts.getupImmunity;
+          }
           this.consume(it); return;
         }
       }
       if (f.stun > 0) { f.blockHeld = false; f.action = null; f.counterStance = 0; this.consume(it); this.brake(f, dt); return; }
-      if (f.action) { this.runAction(f, dt); this.consume(it); return; }
+      if (f.action) {
+        if (it.jump && f.grounded && f.action.kind === 'm1') { f.vy = 32; f.grounded = false; }
+        this.runAction(f, dt); this.consume(it); return;
+      }
 
       // free: facing
       if (it.face && it.lookX != null) this.turnTo(f, it.lookX - f.x, it.lookZ - f.z, dt);
@@ -773,7 +789,10 @@
         if (!f.action && it.dash) this.tryDash(f, it.dash);
         if (!f.action && it.m1) this.tryM1(f);
       }
-      if (f.action) { this.consume(it); return; }
+      if (f.action) {
+        if (it.jump && f.grounded && f.action.kind === 'm1') { f.vy = 32; f.grounded = false; }
+        this.consume(it); return;
+      }
 
       // movement
       let speed = f.kit.walk * (it.sprint ? 1.45 : 1);
@@ -872,8 +891,13 @@
         else this.brake(f, dt);
         if (!a.fired && a.t >= m.windup) {
           a.fired = true;
+          // TSB downslam: the 4th M1 thrown in the air slams the target down
+          // (ragdoll) and goes through block; it ends the string
+          if (!f.grounded && a.n >= 4) { a.slam = true; }
           const fin = a.n === 4;
-          const hit = fin
+          const hit = a.slam
+            ? { dmg: m.fin, ragdoll: 1.0, kb: 8, up: -6, kind: 'melee', blockable: false, guard: 0, name: 'Downslam' }
+            : fin
             ? { dmg: m.fin, ragdoll: 0.9, kb: 34, up: 9, kind: 'melee', guard: 34, name: 'M1' }
             : { dmg: m.dmg, stun: 0.5, kb: 3, kind: 'melee', guard: 10, name: 'M1' };
           this.arc(f, m.range, 0.45, hit, 'm1', 2);
@@ -1230,7 +1254,9 @@
   /* -------------------------------------------------------- BOT CONTROLLER */
   class BotController {
     attach(sim, f) {
-      this.p = BOT_PROFILE[f.kitId] || BOT_PROFILE.default;
+      const prof = sim.opts.botProfile;
+      this.p = Object.assign({}, BOT_PROFILE[f.kitId] || BOT_PROFILE.default,
+        typeof prof === 'string' ? BOT_PROFILE[prof] || {} : prof || {});
       this.next = 0;
       this.blockUntil = 0;
       this.orbit = sim.rng() < 0.5 ? -1 : 1;
@@ -1285,7 +1311,7 @@
         it.mx = ux; it.mz = uz; it.sprint = d > 18;
         const slot = this.pickSkill(sim, f, d, false);
         if (slot && r() < this.p.skill) { it.skill = slot; return; }
-        if (d > 9 && d < 20 && sim.ready(f, 'dash') && r() < 0.25) { it.dash = 'front'; return; }
+        if (d > 9 && d < 20 && sim.ready(f, 'dash') && r() < (this.p.rush != null ? this.p.rush : 0.25)) { it.dash = 'front'; return; }
       } else {
         it.mx = -uz * this.orbit * 0.25; it.mz = ux * this.orbit * 0.25;
         const slot = this.pickSkill(sim, f, d, false);

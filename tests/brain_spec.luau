@@ -125,8 +125,18 @@ do
   local b = Brain.new({ seed = 9 })
   local it = b:update(snap(0, me({ ragdolled = true }), { foe(1, 0, -5) }), 0.05)
   check("evasive when ragdolled", it.evasive == true and it.state == "RECOVER", it.state)
+  check("evasive holds a side direction", it.evasiveDir == "left" or it.evasiveDir == "right", tostring(it.evasiveDir))
+  -- still down a second later: the press didn't take, so it's tried once more
   local it2 = b:update(snap(1, me({ ragdolled = true }), { foe(1, 0, -5) }), 0.05)
-  check("evasive has cooldown", it2.evasive == false)
+  check("evasive retried once when it didn't take", it2.evasive == true)
+  local it3 = b:update(snap(2, me({ ragdolled = true }), { foe(1, 0, -5) }), 0.05)
+  check("evasive has cooldown after the retry", it3.evasive == false)
+  -- one that worked (seen standing right after) costs the full cooldown
+  local b2 = Brain.new({ seed = 9 })
+  b2:update(snap(0, me({ ragdolled = true }), { foe(1, 0, -5) }), 0.05)
+  b2:update(snap(0.3, me(), { foe(1, 0, -5) }), 0.05)
+  local it4 = b2:update(snap(5, me({ ragdolled = true }), { foe(1, 0, -5) }), 0.05)
+  check("evasive has cooldown", it4.evasive == false)
 end
 
 -- 10. low HP kites
@@ -419,6 +429,393 @@ do
   b2:configure({ enabled = false })
   b2:update(snap(0.5, me(), { foe(1, 0, -4) }), 0.05)
   check("turning it off drops the episode", b2.episode == nil and (key == nil or (b2.bandit[key].N or 0) == 0))
+end
+
+-- 21. an awakened enemy: keep away, or awaken too
+do
+  local b = Brain.new({ seed = 50, reactionTime = 0 })
+  local away, states = 0, {}
+  for i = 0, 30 do
+    local it = b:update(snap(i * 0.05, me({ ult = 0 }), { foe(1, 0, -12, { awakened = true }) }), 0.05)
+    states[it.state] = true
+    if it.move.z > 0.3 or it.dash == "back" then away = away + 1 end
+    check("never swings at an awakened enemy from safety", not it.m1)
+  end
+  check("respect state shown", states.RESPECT == true)
+  check("moves away from the awakened enemy", away > 10, away)
+
+  -- our bar is full and it's close: awaken now
+  local b2 = Brain.new({ seed = 51, reactionTime = 0 })
+  local ulted = false
+  for i = 0, 10 do
+    local it = b2:update(snap(i * 0.05, me({ ult = 100 }), { foe(1, 0, -8, { awakened = true }) }), 0.05)
+    if it.ult then ulted = true end
+  end
+  check("awakens when an awakened enemy gets close", ulted)
+
+  -- a nearly dead awakened enemy is fair game
+  local b3 = Brain.new({ seed = 52, reactionTime = 0, expBandit = false })
+  local it3 = b3:update(snap(0, me({ ult = 0 }), { foe(1, 0, -12, { awakened = true, hp = 10 }) }), 0.05)
+  check("finishes a nearly dead awakened enemy", it3.state ~= "RESPECT" and it3.targetId == 1, it3.state)
+
+  -- switched off: fights as normal
+  local b4 = Brain.new({ seed = 53, reactionTime = 0, respectAwakened = false })
+  local it4 = b4:update(snap(0, me({ ult = 0 }), { foe(1, 0, -12, { awakened = true }) }), 0.05)
+  check("respect can be switched off", it4.state ~= "RESPECT", it4.state)
+
+  -- prefers a normal enemy over an awakened one
+  local b5 = Brain.new({ seed = 54, reactionTime = 0 })
+  local it5 = b5:update(snap(0, me({ ult = 0 }), { foe(1, 0, -10, { awakened = true }), foe(2, 20, 20) }), 0.05)
+  check("targets the normal enemy, not the awakened one", it5.targetId == 2, it5.targetId)
+end
+
+-- 22. every kit plays without errors and uses its moves by role
+do
+  local keys = Brain.kitList()
+  check("kit list", #keys >= 1, #keys)
+  for _, key in ipairs(keys) do
+    local kit = Brain.prepareKit(Brain.KITS[key])
+    check(key .. ": four moves", #kit.moves == 4, #kit.moves)
+    check(key .. ": route short", kit.routes.short ~= nil)
+    for slot, mv in ipairs(kit.moves) do
+      check(key .. " move " .. slot .. " has numbers", type(mv.cd) == "number" and type(mv.range) == "number"
+        and type(mv.lock) == "number" and type(mv.key) == "string", mv.name)
+    end
+    local b = Brain.new({ seed = 60, kit = key, reactionTime = 0, reactChance = 1 })
+    check(key .. ": kit chosen", b.kit == kit, b.kit and b.kit.name)
+    local ok, err, skills, counters = true, nil, 0, 0
+    local t = 0
+    for i = 0, 400 do
+      t = i * 0.05
+      local d = 3 + (i % 80) * 0.4
+      local attacking = (i % 23) < 3
+      local f = foe(1, 0, -d, { attacking = attacking, attackKind = (i % 46 < 23) and "melee" or "ranged",
+        attackRange = 6, blocking = (i % 57) > 50, ragdolled = (i % 97) > 92, stunned = (i % 31) == 5,
+        hp = 100 - (i % 90) })
+      local good, it = pcall(b.update, b, snap(t, me({ ult = (i > 200) and 100 or 0, awakened = i > 250 }), { f }), 0.05)
+      if not good then ok, err = false, it; break end
+      if it.skill then
+        skills = skills + 1
+        if it.state == "COUNTER" then counters = counters + 1 end
+      end
+    end
+    check(key .. ": 20 s of mixed fighting without errors", ok, err)
+    check(key .. ": uses its moves", skills > 0, skills)
+    local hasCounter = #kit._rn.counter > 0
+    if hasCounter then check(key .. ": counters melee", counters > 0, counters) end
+  end
+  -- picking a kit by its display name or the character it's based on
+  local k1 = Brain.findKit("undying hero")
+  check("find kit by display name", k1 == "UndyingHero", k1)
+  local b = Brain.new({ seed = 61 })
+  b:configure({ kit = "Undying Hero" })
+  check("configure by display name", b.cfg.kit == "UndyingHero", b.cfg.kit)
+  b:configure({ kit = "no such character" })
+  check("unknown character keeps the current kit", b.kit == Brain.KITS.UndyingHero)
+end
+
+-- 24. every TSB character, by the in-game move names
+do
+  check("13 playable characters", #Brain.kitList() == 13, #Brain.kitList())
+  local names = {}
+  for _, key in ipairs(Brain.kitList()) do
+    local kit = Brain.prepareKit(Brain.KITS[key])
+    local seen = {}
+    for _, mv in ipairs(kit.moves) do
+      check(key .. ": move names unique (" .. mv.name .. ")", not seen[mv.name])
+      seen[mv.name] = true
+      names[mv.name] = key
+    end
+  end
+  check("Hero Hunter's slot 1 is Flowing Water", Brain.KITS.HeroHunter.moves[1].name == "Flowing Water")
+  check("Blade Master's counter is slot 4", Brain.KITS.BladeMaster.moves[4].counter == true)
+  check("Wild Psychic's tornado", names["Windstorm Fury"] == "WildPsychic")
+  check("find by the character it's based on", Brain.findKit("Saitama") == "StrongestHero")
+  check("find by its old name", Brain.findKit("Bald Hero") == "StrongestHero")
+  check("find Monster Form", Brain.findKit("Monster Form") == "MonsterForm")
+end
+
+-- 25. a forward dash coming from range: side dash out of its line
+do
+  local b = Brain.new({ seed = 71, reactChance = 1, reactionTime = 0 })
+  local f = foe(1, 0, -15, { vel = v(0, 0, 60), action = "dash" })
+  local it = b:update(snap(0, me(), { f }), 0.05)
+  check("side dash out of an incoming forward dash", it.dash == "left" or it.dash == "right",
+    tostring(it.dash) .. " " .. it.state .. " " .. it.reason)
+  -- side dash spent: guard instead, and no counter thrown from that far
+  local b2 = Brain.new({ seed = 72, reactChance = 1, reactionTime = 0 })
+  b2.ready.side = 99
+  local it2 = b2:update(snap(0, me(), { foe(1, 0, -15, { vel = v(0, 0, 60), action = "dash" }) }), 0.05)
+  check("no side dash: block the forward dash", it2.block == true and it2.skill == nil, it2.state .. " " .. tostring(it2.skill))
+  -- a plain run at us is not a dash
+  local b3 = Brain.new({ seed = 73, reactChance = 1, reactionTime = 0 })
+  local it3 = b3:update(snap(0, me(), { foe(1, 0, -15, { vel = v(0, 0, 20) }) }), 0.05)
+  check("a run is not read as a dash", it3.dash == nil and it3.block ~= true, it3.state)
+end
+
+-- 26. punch first: two steps away it walks in instead of a slow move
+do
+  local b = Brain.new({ seed = 74, aggression = 1, reactChance = 1 })
+  local used = false
+  for i = 0, 10 do
+    local it = b:update(snap(i * 0.05, me(), { foe(1, 0, -7.5, { look = { x = 1, z = 0 } }) }), 0.05)
+    if it.skill then used = true end
+  end
+  check("no gap-closer from two steps away", not used)
+end
+
+-- 27. downslam: 3 M1s, jump, M1 in the air; and through a block
+do
+  local b = Brain.new({ seed = 75, kit = "StrongestHero", reactChance = 1 })
+  local jumped, slammed, route = false, false, nil
+  for i = 0, 80 do
+    local it = b:update(snap(i * 0.05, me(), { foe(1, 0, -3, { look = { x = 1, z = 0 }, stunned = i > 2 }) }), 0.05)
+    if b.route then route = route or b.route.name end
+    if it.jump then jumped = true end
+    if it.slam then slammed = true end
+  end
+  check("slam route for a character without Twisted", route == "slam" or route == "dump", route)
+  local b2 = Brain.new({ seed = 76, kit = "StrongestHero", useSkills = false, reactChance = 1 })
+  local j2, s2 = false, false
+  for i = 0, 80 do
+    local it = b2:update(snap(i * 0.05, me(), { foe(1, 0, -3, { blocking = true, look = { x = 0, z = 1 } }) }), 0.05)
+    if it.jump then j2 = true end
+    if it.slam then s2 = true end
+  end
+  check("downslam through a block: jumps", j2)
+  check("downslam through a block: M1 in the air", s2)
+  -- Brutal Demon's 4th M1 is its slam already
+  check("Brutal Demon has no separate slam", Brain.prepareKit(Brain.KITS.BrutalDemon).routes.slam == nil)
+end
+
+-- 28. lingering effects
+do
+  local hz = { { pos = v(0, 3, 0), radius = 6, name = "Tornado" } }
+  local b = Brain.new({ seed = 77 })
+  local it = b:update(snap(0, me({ ragdolled = true }), {}, { hazards = hz }), 0.05)
+  check("ragdoll cancel out of an effect with nobody near", it.evasive == true, it.state)
+  local b2 = Brain.new({ seed = 78, reactChance = 1 })
+  b2.prevMoveX = 1
+  local it2 = b2:update(snap(0, me(), { foe(1, 0, -30) }, { hazards = hz }), 0.05)
+  check("held inside an effect: dash out", it2.dash == "left" or it2.dash == "right", it2.state .. " " .. it2.reason)
+  local b3 = Brain.new({ seed = 79 })
+  local it3 = b3:update(snap(0, me({ pos = v(-9, 3, 0) }), { foe(1, 9, 0) }, { hazards = hz }), 0.05)
+  local mx = it3.move.x
+  check("walks around an effect instead of through it", math.abs(it3.move.z) > 0.3 or mx < 0.9, mx .. "," .. it3.move.z)
+  local bad = Brain.new({ seed = 80 })
+  local ok = pcall(bad.update, bad, snap(0, me(), {}, { hazards = { { pos = { x = 0 / 0, z = 1 } }, "junk", { radius = 3 } } }), 0.05)
+  check("broken hazard entries are ignored", ok)
+end
+
+-- 29. knowing the enemy's character
+do
+  -- The Strongest Hero in Serious Mode may hide a Death Counter: never hit them
+  local b = Brain.new({ seed = 81, reactChance = 1 })
+  local hits = 0
+  for i = 0, 60 do
+    local it = b:update(snap(i * 0.05, me({ awakened = true }), { foe(1, 0, -4, { kit = "StrongestHero", awakened = true }) }), 0.05)
+    if it.m1 or it.skill then hits = hits + 1 end
+  end
+  check("never hits into Serious Mode, even awakened", hits == 0, hits)
+  check("says why", b.state == "RESPECT")
+  -- Hero Hunter's counter reflects projectiles: no Blast Breaker into it
+  local b2 = Brain.new({ seed = 82, reactChance = 1, aggression = 1 })
+  local shots = 0
+  for i = 0, 40 do
+    local it = b2:update(snap(i * 0.05, me(), { foe(1, 0, -12, { kit = "HeroHunter", countering = true }) }), 0.05)
+    if it.skill == 2 then shots = shots + 1 end
+  end
+  check("no projectiles into a reflecting counter", shots == 0, shots)
+  check("their counter known from the character", b2.mem[1] and b2.mem[1].hasCounter == true)
+  -- faster M1s known from the character: Wild Psychic (9 frames)
+  check("kit M1 startup", Brain.KITS.WildPsychic.m1Windup < Brain.KITS.DeadlyNinja.m1Windup)
+end
+
+-- 30. kit specials
+do
+  local b = Brain.new({ seed = 83, kit = "Sorcerer" })
+  local ults, infinity = 0, 0
+  for i = 0, 40 do
+    local it = b:update(snap(i * 0.05, me({ ult = 100 }), { foe(1, 0, -40) }), 0.05)
+    if it.ult then ults = ults + 1 end
+    if it.skill == 1 then infinity = infinity + 1 end
+  end
+  check("Sorcerer has no awakening", ults == 0, ults)
+  check("Infinity switched on once", infinity == 1, infinity)
+  local dead = me()
+  dead.dead = true
+  b:update(snap(3, dead, {}), 0.05)
+  local again = 0
+  for i = 0, 20 do
+    local it = b:update(snap(4 + i * 0.05, me(), { foe(1, 0, -40) }), 0.05)
+    if it.skill == 1 then again = again + 1 end
+  end
+  check("and again after a respawn", again == 1, again)
+  -- two-press moves and Serious Mode ending
+  local b2 = Brain.new({ seed = 84, kit = "MonsterForm" })
+  b2.now = 1
+  local it = {}
+  b2:_useSkill(it, me(), 1, b2.kit.moves, nil, nil, "test", true)
+  check("Doom Dive pressed twice", it.repress == 0.45, it.repress)
+  local b3 = Brain.new({ seed = 85, kit = "StrongestHero" })
+  local it3 = {}
+  b3:_useSkill(it3, me({ awakened = true }), 2, b3.kit.awakened, nil, nil, "test", true)
+  check("a Serious Mode move ends the awakening", it3.awakeEnds == true)
+end
+
+-- 31. block faces the danger: block only covers the front, so a thrown object
+-- or a swing from someone other than the target turns the AI toward it
+do
+  local b = Brain.new({ seed = 91, reactChance = 1, reactionTime = 0, sideDashCooldown = 2 })
+  b.ready.side = 99     -- side dash spent: it has to block
+  -- target straight ahead (north); a projectile flies in from the east
+  local p = { id = 7, pos = v(20, 3, 0.3), vel = v(-55, 0, 0), radius = 2 }
+  local it = b:update(snap(0, me(), { foe(1, 0, -6, { look = { x = 0, z = -1 } }) }, { projectiles = { p } }), 0.05)
+  check("blocks the throw", it.block == true, it.state)
+  check("turned toward the throw", it.lookAt and it.lookAt.x > 10 and math.abs(it.lookAt.z) < 2,
+    it.lookAt and (it.lookAt.x .. "," .. it.lookAt.z))
+  -- a swing from a second enemy on the west side while locked on the first
+  local b2 = Brain.new({ seed = 92, reactChance = 1, reactionTime = 0, autoCounter = false })
+  b2.ready.side = 99
+  local tgt = foe(1, 0, -12, { look = { x = 0, z = -1 } })
+  local hitter = foe(2, -3, 0, { attacking = true, attackKind = "melee", attackRange = 5 })
+  local it2 = b2:update(snap(0, me(), { tgt, hitter }), 0.05)
+  check("blocks the side swing", it2.block == true, it2.state)
+  check("faces the one swinging", it2.lookAt and it2.lookAt.x < -2, it2.lookAt and (it2.lookAt.x .. "," .. it2.lookAt.z))
+end
+
+-- 32. two on one: someone walking up behind us -> back out, don't start a string
+do
+  local b = Brain.new({ seed = 93, reactChance = 1, reactionTime = 0 })
+  local tgt = foe(1, 0, -4)
+  local behind = foe(2, 0, 6)
+  local it = b:update(snap(0, me(), { tgt, behind }), 0.05)
+  check("flanked: repositions", it.state == "REPOSITION", it.state)
+  check("flanked: no M1 into it", not it.m1)
+  local away = it.move and (it.move.x * it.move.x + it.move.z * it.move.z) > 0.1
+  check("flanked: moving", away)
+  -- both in front: fights as normal
+  local b2 = Brain.new({ seed = 94, reactChance = 1, reactionTime = 0 })
+  local it2 = b2:update(snap(0, me(), { foe(1, 0, -4), foe(2, 3, -7) }), 0.05)
+  check("both in front: no repositioning", it2.state ~= "REPOSITION", it2.state)
+  local b3 = Brain.new({ seed = 95, reactChance = 1, reactionTime = 0, flankGuard = false })
+  local it3 = b3:update(snap(0, me(), { foe(1, 0, -4), foe(2, 0, 6) }), 0.05)
+  check("switch off: no repositioning", it3.state ~= "REPOSITION", it3.state)
+end
+
+-- a tiny walker: moves "me" by the intent so approach logic can close in
+local function walk(b, foes, steps, cfg)
+  local pos = v(0, 3, 0)
+  local log = { m1 = 0, attack = false, jump = 0, slam = 0, dash = {}, states = {} }
+  for i = 0, steps do
+    local fs = foes(i)
+    local it = b:update(snap(i * 0.05, me({ pos = pos }), fs), 0.05)
+    if it.m1 then log.m1 = log.m1 + 1 end
+    if it.m1 or it.skill then log.attack = log.attack or i end
+    if it.jump then log.jump = log.jump + 1 end
+    if it.slam then log.slam = log.slam + 1 end
+    if it.dash then log.dash[#log.dash + 1] = { i = i, dir = it.dash } end
+    log.states[it.state] = (log.states[it.state] or 0) + 1
+    if it.move then pos = v(pos.x + it.move.x * 16 * 0.05, 3, pos.z + it.move.z * 16 * 0.05) end
+  end
+  return log, pos
+end
+
+-- 33. never stands next to someone doing nothing
+do
+  -- a passive enemy with a counter (they never throw it): bait for a bit, then go in
+  for seed = 1, 6 do
+    local b = Brain.new({ seed = 200 + seed, reactChance = 1, reactionTime = 0 })
+    local log = walk(b, function() return { foe(1, 0, -8, { kit = "HeroHunter", look = { x = 0, z = 1 } }) } end, 120)
+    check("passive enemy with a counter: attacks within 6 s (seed " .. seed .. ")", log.attack ~= false, log.attack)
+  end
+  -- a passive enemy without one, every tactic: attacks within 4 s
+  for seed = 1, 8 do
+    local b = Brain.new({ seed = 300 + seed, reactChance = 1, reactionTime = 0 })
+    local log = walk(b, function() return { foe(1, 0, -9, { look = { x = 0, z = 1 } }) } end, 80)
+    check("passive enemy: attacks within 4 s (seed " .. seed .. ")", log.attack ~= false, log.attack)
+  end
+end
+
+-- 34. punch trap
+do
+  local b = Brain.new({ seed = 400, reactChance = 1, reactionTime = 0, punchTrap = true, useSkills = false })
+  local log = walk(b, function(i) return { foe(1, 0, -3, { look = { x = 0, z = 1 }, stunned = i > 4 }) } end, 60)
+  check("trap: TRAP state", (log.states.TRAP or 0) > 0, log.states.TRAP)
+  check("trap: punches", log.m1 >= 3, log.m1)
+  check("trap: downslam instead of the 4th M1", log.slam >= 1 and log.jump >= 1, log.slam .. "/" .. log.jump)
+  -- they get up: forward dash into the wake-up (beats the stun immunity)
+  local b2 = Brain.new({ seed = 401, reactChance = 1, reactionTime = 0, punchTrap = true, useSkills = false })
+  local log2 = walk(b2, function(i) return { foe(1, 0, -3, { look = { x = 0, z = 1 }, ragdolled = i < 20 }) } end, 30)
+  local wake = nil
+  for _, d in ipairs(log2.dash) do if d.i >= 20 and d.dir == "front" then wake = wake or d.i end end
+  check("trap: stands over them while down", (log2.states.TRAP or 0) >= 18, log2.states.TRAP)
+  check("trap: forward dash as they stand up", wake ~= nil and wake <= 23, wake)
+  -- out of reach: dash straight back in
+  local b3 = Brain.new({ seed = 402, reactChance = 1, reactionTime = 0, punchTrap = true, useSkills = false })
+  local it3 = b3:update(snap(0, me(), { foe(1, 0, -14, { look = { x = 0, z = 1 } }) }), 0.05)
+  check("trap: dashes back in", it3.dash == "front", tostring(it3.dash) .. " " .. it3.state)
+  -- no kiting at low HP in trap mode
+  local b4 = Brain.new({ seed = 403, reactChance = 1, reactionTime = 0, punchTrap = true })
+  local it4 = b4:update(snap(0, me({ hp = 10 }), { foe(1, 0, -3, { look = { x = 0, z = 1 } }) }), 0.05)
+  check("trap: no kiting at low HP", it4.state ~= "KITE", it4.state)
+end
+
+-- 35. punch trap techs
+do
+  -- true downslam: the jump goes with the 3rd M1; M1 first on low ping, jump first on high
+  local r = Brain.prepareKit(Brain.KITS.StrongestHero).routes.slambreak
+  check("true downslam route: M1, M1, M1+jump, slam", r[3][1] == "m1jump" and r[4][1] == "slam", r[3][1])
+  local function order(ping)
+    local b = Brain.new({ seed = 500, reactChance = 1, reactionTime = 0, punchTrap = true, useSkills = false })
+    for i = 0, 40 do
+      local s = snap(i * 0.05, me(), { foe(1, 0, -3, { look = { x = 0, z = 1 }, stunned = i > 2 }) })
+      s.ping = ping
+      local it = b:update(s, 0.05)
+      if it.jump and it.m1 then return it.jumpOrder end
+    end
+    return nil
+  end
+  check("true downslam on low ping: M1 then jump", order(0.04) == "m1first", order(0.04))
+  check("true downslam on high ping: jump then M1", order(0.2) == "jumpfirst", order(0.2))
+  -- they come up guarding: go round it (C-dash, or side dash with the front dash spent)
+  local function wake(extra, setup)
+    local b = Brain.new({ seed = 501, reactChance = 1, reactionTime = 0, punchTrap = true, useSkills = false })
+    if setup then setup(b) end
+    local out = nil
+    for i = 0, 30 do
+      local up = i >= 10
+      local f = foe(1, 0, -3, { look = { x = 0, z = 1 }, ragdolled = not up, blocking = up and extra.blocking })
+      local it = b:update(snap(i * 0.05, me(), { f }), 0.05)
+      if up and it.dash then out = it; break end
+    end
+    return out
+  end
+  local c = wake({ blocking = true })
+  check("guarding on the get-up: C-dash round it", c and c.dash == "front" and math.abs(c.dashCurve or 0) >= 2,
+    c and (tostring(c.dash) .. " " .. tostring(c.dashCurve)))
+  local sd = wake({ blocking = true }, function(b) b.ready.front = 99 end)
+  check("front dash spent: side dash behind the guard", sd and (sd.dash == "left" or sd.dash == "right"), sd and sd.dash)
+  local fd = wake({ blocking = false })
+  check("open on the get-up: forward dash through the immunity", fd and fd.dash == "front", fd and fd.dash)
+  -- our string still at 3 as they stand: jump + M1 = downslam on the get-up frame
+  local b = Brain.new({ seed = 502, reactChance = 1, reactionTime = 0, punchTrap = true, useSkills = false })
+  local jumped, slammed = false, false
+  for i = 0, 20 do
+    local up = i >= 6
+    if i == 5 then b.combo, b.lastM1 = 3, b.now end
+    local it = b:update(snap(i * 0.05, me(), { foe(1, 0, -3, { look = { x = 0, z = 1 }, ragdolled = not up }) }), 0.05)
+    if up and it.jump then jumped = true end
+    if up and it.slam then slammed = true end
+  end
+  check("get-up downslam: jumps", jumped)
+  check("get-up downslam: M1 in the air", slammed)
+  -- an extender ready: two strings bridged with it
+  local k = Brain.prepareKit(Brain.KITS.StrongestHero)
+  check("bridge route for a character with extenders", k.routes.trapext ~= nil)
+  local b2 = Brain.new({ seed = 503, kit = "StrongestHero", reactChance = 1, reactionTime = 0, punchTrap = true })
+  b2:update(snap(0, me(), { foe(1, 0, -3, { look = { x = 0, z = 1 } }) }), 0.05)
+  check("trap picks the bridge when an extender is ready", b2.route and b2.route.name == "trapext", b2.route and b2.route.name)
 end
 
 print(string.format("brain spec: %d passed, %d failed", passed, failed))

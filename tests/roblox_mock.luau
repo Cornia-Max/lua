@@ -87,6 +87,7 @@ function UDim2.fromScale(x, y) return UDim2.new(x, 0, y, 0) end
 Vector2 = { new = function(x, y) return { X = x or 0, Y = y or 0 } end }
 UDim = { new = function(s, o) return { s = s, o = o } end }
 RaycastParams = { new = function() return {} end }
+OverlapParams = { new = function() return {} end }
 
 local ENUM_VALUES = { RenderPriority = { First = 0, Input = 100, Camera = 200, Character = 300, Last = 2000 } }
 local function makeEnumType(name)
@@ -212,7 +213,7 @@ function NewPart(name, pos)
       if k == "Position" then return cf.Position end
       if k == "CFrame" then return cf end
       if k == "AssemblyLinearVelocity" then return vel end
-      if k == "Size" then return Vector3.new(2, 2, 1) end
+      if k == "Size" then return rawget(p, "Size") or Vector3.new(2, 2, 1) end
       local v = rawget(p, k)
       if v ~= nil then return v end
       return Instance_[k]
@@ -257,6 +258,8 @@ Workspace_:Add(Live)
 Workspace_.CurrentCamera = { CFrame = CFrame.lookAt(Vector3.new(0, 8, 12), Vector3.new(0, 3, 0)),
                              ViewportSize = { X = 1280, Y = 720 }, CameraType = Enum.CameraType.Custom }
 function Workspace_:Raycast() return nil end
+MockLooseParts = {}   -- what GetPartBoundsInRadius finds (tests put thrown props here)
+function Workspace_:GetPartBoundsInRadius() return { table.unpack(MockLooseParts) } end
 workspace = Workspace_
 
 MyChar, MyRoot, MyHum = NewCharacter("Me", Vector3.new(0, 3, 0))
@@ -315,7 +318,25 @@ function UIS:GetFocusedTextBox() return nil end
 VIMLog = {}
 local VIM_ = {}
 function VIM_:SendKeyEvent(down, key) table.insert(VIMLog, { t = MockTime, kind = "key", down = down, key = key.Name }) end
-function VIM_:SendMouseButtonEvent(x, y, b, down) table.insert(VIMLog, { t = MockTime, kind = "mouse", down = down, x = x, y = y }) end
+-- the game answers a click with a punch animation on our character (the M1
+-- watchdog looks for it); MockM1Animates = false plays a game that ignores clicks
+MockM1Animates = true
+local function punchAnim()
+  if not (MockM1Animates and MyChar) then return end
+  pcall(function()
+    local hum = MyChar:FindFirstChildOfClass("Humanoid")
+    local an = hum and hum:FindFirstChildOfClass("Animator")
+    if an then an.AnimationPlayed:Fire(NewTrack("rbxassetid://5550001", 0.3, Enum.AnimationPriority.Movement)) end
+  end)
+end
+function VIM_:SendMouseButtonEvent(x, y, b, down)
+  table.insert(VIMLog, { t = MockTime, kind = "mouse", down = down, x = x, y = y })
+  if down then punchAnim() end
+end
+function VIM_:SendTouchEvent(id, state, x, y)
+  table.insert(VIMLog, { t = MockTime, kind = "touch", down = state == 0, x = x, y = y })
+  if state == 0 then punchAnim() end
+end
 
 local Http = {}
 function Http:JSONEncode(t) return "{json}" end

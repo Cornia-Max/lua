@@ -166,7 +166,48 @@ for i = m1 + 1, #VIMLog do
   if e.kind == "mouse" and e.down and e.x < 250 then onButton = onButton + 1 end
 end
 check("no click lands on a game button", onButton == 0, onButton)
+-- game buttons everywhere (a phone's touch controls): it still punches
+MockGuiAt = function(x, y)
+  return { { Visible = true, AbsoluteSize = Vector2.new(60, 60), IsA = function(_, c) return c == "GuiButton" end } }
+end
+RunFrames(40, world)
+local mAll = #VIMLog
+RunFrames(200, world)
+local clicksAll = 0
+for i = mAll + 1, #VIMLog do
+  local e = VIMLog[i]
+  if e.kind == "mouse" and e.down then clicksAll = clicksAll + 1 end
+end
+check("still punches when game buttons cover the screen", clicksAll > 0, clicksAll)
+-- a full-screen invisible button doesn't count as a button: same spot as with none
+local function clickSpot()
+  RunFrames(40, world)
+  local from = #VIMLog
+  RunFrames(200, world)
+  for i = from + 1, #VIMLog do
+    local e = VIMLog[i]
+    if e.kind == "mouse" and e.down then return e.x, e.y end
+  end
+  return nil, nil
+end
 MockGuiAt = nil
+local bx, by = clickSpot()
+MockGuiAt = function(x, y)
+  return { { Visible = true, AbsoluteSize = Vector2.new(1280, 720), IsA = function(_, c) return c == "GuiButton" end } }
+end
+local ox, oy = clickSpot()
+check("a full-screen overlay is not a button", bx ~= nil and ox == bx and oy == by, tostring(bx) .. "," .. tostring(by) .. " vs " .. tostring(ox) .. "," .. tostring(oy))
+MockGuiAt = nil
+-- M1 watchdog: clicks that never start an animation -> next M1 method
+MockM1Animates = false
+api.Settings.M1Method = "Mouse click"
+RunFrames(400, world)
+check("M1 not landing: switched method", api.Settings.M1Method ~= "Mouse click", api.Settings.M1Method)
+MockM1Animates = true
+api.Settings.M1Method = "Mouse click"
+api.State.m1Probe.tries = 0
+RunFrames(400, world)
+check("M1 landing: method kept", api.Settings.M1Method == "Mouse click", api.Settings.M1Method)
 -- the on-screen panel (shown on PC too now) is avoided as well
 api.Panel.frame.AbsolutePosition = Vector2.new(0, 0)
 api.Panel.frame.AbsoluteSize = Vector2.new(400, 720)
@@ -345,6 +386,173 @@ check("key listener toggles it back", api.State.enabled == true)
 RunFrames(30)
 MockUIS.InputBegan:Fire(keyP, true)
 check("keys typed into chat are ignored", api.State.enabled == true)
+
+-- taking over: the player presses W themselves -> the AI lets go at once
+RunFrames(30, world)
+local keyW = { UserInputType = Enum.UserInputType.Keyboard, KeyCode = Enum.KeyCode.W }
+api.Input.sentAt.W = os.clock()            -- a W the AI itself just pressed: not a take-over
+MockUIS.InputBegan:Fire(keyW, false)
+check("the AI's own W press doesn't stop it", api.State.enabled == true)
+api.Input.sentAt.W = nil
+MockUIS.InputBegan:Fire(keyW, false)
+check("pressing W yourself takes control", api.State.enabled == false)
+check("controls handed back on take-over", ControlsState.enabled == true)
+local held2 = {}
+for _, e in ipairs(VIMLog) do if e.kind == "key" then held2[e.key] = e.down end end
+local stuck2 = {}
+for k, v in pairs(held2) do if v then stuck2[#stuck2 + 1] = k end end
+check("no AI keys left held after take-over", #stuck2 == 0, table.concat(stuck2, ","))
+MockUIS.InputBegan:Fire(keyP, false)
+check("P hands control back to the AI", api.State.enabled == true)
+api.Settings.TakeOverOnMove = false
+RunFrames(30, world)
+MockUIS.InputBegan:Fire(keyW, false)
+check("take-over can be switched off", api.State.enabled == true)
+api.Settings.TakeOverOnMove = true
+-- a gamepad stick push takes over too
+MockUIS.InputChanged:Fire({ UserInputType = Enum.UserInputType.Gamepad1, KeyCode = Enum.KeyCode.Thumbstick1,
+  Position = Vector3.new(0.9, 0, 0) }, false)
+check("moving a gamepad stick takes control", api.State.enabled == false)
+MockUIS.InputBegan:Fire(keyP, false)
+check("and P hands it back again", api.State.enabled == true)
+
+-- which character: TSB gives every move as a Tool named after it
+do
+  local errs = api.State.errors
+  local bp = NewInstance("Backpack", "Backpack")
+  LocalPlayer:Add(bp)
+  local function setTools(holder, names)
+    for _, c in ipairs(holder:GetChildren()) do c.Parent = nil end
+    for _, n in ipairs(names) do holder:Add(NewInstance("Tool", n)) end
+  end
+  setTools(bp, { "Normal Punch", "Consecutive Punches", "Shove", "Uppercut" })
+  api.Settings.Character = "Auto"
+  api.State.nextDetect = 0
+  RunFrames(30, world)
+  check("character detected from the move tools", api.brain.cfg.kit == "StrongestHero", api.brain.cfg.kit)
+  check("detected kit knows its moves", api.brain.kit.moves[2].name == "Consecutive Punches")
+  -- the awakened moves replace the tools: that's our own awakening
+  setTools(bp, { "Death Counter", "Table Flip", "Serious Punch", "Omni-Directional Punch" })
+  RunFrames(80, world)
+  check("own awakening seen from the tools", api.State.myAwakeFromTools == true and api.brain._meAwakened == true)
+  setTools(bp, { "Grave Maker", "Blast Breaker", "Point Blank", "Crossfire" })
+  api.State.nextDetect = 0
+  RunFrames(80, world)
+  check("switching character is picked up", api.brain.cfg.kit == "UndyingHero", api.brain.cfg.kit)
+  check("not awakened after the switch", api.brain._meAwakened ~= true)
+
+  -- the CHARACTER button cycles Auto -> every character
+  local before = api.Settings.Character
+  api.Panel.buttons.Char.Activated:Fire()
+  check("Char button picks a character", api.Settings.Character ~= before and api.Brain.KITS[api.Settings.Character] ~= nil,
+    api.Settings.Character)
+  local seenKits = { [api.Settings.Character] = true }
+  for _ = 1, 14 do
+    api.Panel.buttons.Char.Activated:Fire()
+    if api.Settings.Character ~= "Auto" then seenKits[api.Settings.Character] = true end
+    if api.Settings.Character == "Auto" then break end
+  end
+  local nk = 0
+  for _ in pairs(seenKits) do nk = nk + 1 end
+  check("Char button goes through every character and back to Auto", api.Settings.Character == "Auto" and nk == #api.Brain.kitList(), nk)
+
+  -- the enemy's character from their tools: their counter is known before they use it
+  local rbp = NewInstance("Backpack", "Backpack")
+  rival:Add(rbp)
+  setTools(rbp, { "Flowing Water", "Lethal Whirlwind Stream", "Hunter's Grasp", "Prey's Peril" })
+  RunFrames(80, world)
+  local rm = nil
+  for _, m in pairs(api.brain.mem) do if m.kit == "HeroHunter" then rm = m end end
+  check("enemy character read from their tools", rm ~= nil)
+  check("their counter known before they use it", rm ~= nil and rm.hasCounter == true)
+  check("their counter reflects projectiles", rm ~= nil and rm.reflects == true)
+  -- their awakened moves show up: keep away from them
+  setTools(rbp, { "Water Stream Cutting Fist", "The Final Hunt", "Rock Splitting Fist", "Crushed Rock" })
+  local respected = false
+  RunFrames(120, function()
+    world()
+    local it = api.State.intent
+    if it and it.state == "RESPECT" then respected = true end
+  end)
+  check("an enemy awakening seen from their tools: keeps away", respected)
+  setTools(rbp, { "Flowing Water", "Lethal Whirlwind Stream", "Hunter's Grasp", "Prey's Peril" })
+  RunFrames(80, world)
+
+  -- a thrown trash can (a loose part, in no folder) flying at us gets dodged
+  api.SetFriend("Rival", true)     -- nobody else around: only the can matters
+  RunFrames(130)                   -- side dash ready again
+  local can = NewPart("TrashCan", MyRoot.Position + Vector3.new(30, 0, 0))
+  can.AssemblyLinearVelocity = Vector3.new(-70, 0, 0)
+  workspace:Add(can)
+  MockLooseParts = { can }
+  local dodged, sawCan = false, false
+  local mark = #VIMLog
+  RunFrames(24, function()
+    can.Position = can.Position + can.AssemblyLinearVelocity * (1 / 60)
+    local it = api.State.intent
+    if it and it.threat == "projectile" then sawCan = true end
+  end)
+  for i = mark + 1, #VIMLog do
+    local e = VIMLog[i]
+    if e.kind == "key" and e.down and (e.key == "Q" or e.key == "F") then dodged = true end
+  end
+  check("sees a thrown trash can coming", sawCan)
+  check("dodges or blocks the trash can", dodged)
+  MockLooseParts = {}
+  can.Parent = nil
+
+  -- a lingering effect (tornado) in the Thrown folder: knocked down inside it,
+  -- it ragdoll-cancels out with a side + Q
+  local thrown = NewInstance("Folder", "Thrown")
+  workspace:Add(thrown)
+  local tornado = NewPart("Tornado", MyRoot.Position)
+  tornado.Size = Vector3.new(12, 20, 12)
+  thrown:Add(tornado)
+  RunFrames(20)
+  check("effect seen as a hazard", api.State.hazards ~= nil and #api.State.hazards == 1 and api.brain.hazards[1] ~= nil)
+  api.brain.ready.evasive = nil
+  MyHum.PlatformStand = true
+  local m2 = #VIMLog
+  local evasiveSeen = false
+  RunFrames(20, function()
+    local it = api.State.intent
+    if it and it.evasive then evasiveSeen = true end
+  end)
+  MyHum.PlatformStand = false
+  local side, q = false, false
+  for i = m2 + 1, #VIMLog do
+    local e = VIMLog[i]
+    if e.kind == "key" and e.down and (e.key == "A" or e.key == "D") then side = true end
+    if e.kind == "key" and e.down and e.key == "Q" and side then q = true end
+  end
+  check("ragdoll cancel out of an effect, with no enemy near", evasiveSeen)
+  check("evasive = side direction + Q", side and q)
+  tornado.Parent = nil
+  thrown.Parent = nil
+  RunFrames(20)
+  api.SetFriend("Rival", false)
+
+  -- move cooldowns read off TSB's hotbar
+  local function gui(cls, name, parent)
+    local g = NewInstance(cls, name)
+    parent:Add(g)
+    return g
+  end
+  local hb = gui("ScreenGui", "Hotbar", MockPlayerGui)
+  local slots = gui("Frame", "Hotbar", gui("Frame", "Backpack", hb))
+  local over = gui("GuiObject", "Cooldown", gui("Frame", "Base", gui("Frame", "1", slots)))
+  over.Visible = true
+  over.Size = UDim2.new(1, 0, 1, 0)
+  RunFrames(10, world)
+  check("hotbar overlay ignored until seen empty once", api.State.hotbarCds == nil)
+  over.Size = UDim2.new(1, 0, 0, 0)
+  RunFrames(10, world)
+  over.Size = UDim2.new(1, 0, 0.6, 0)
+  RunFrames(10, world)
+  check("a cooling hotbar slot holds that move back", api.State.hotbarCds ~= nil and api.State.hotbarCds.b1 == 1)
+  hb.Parent = nil
+  check("no runtime errors in the character / danger checks", api.State.errors == errs, api.State.lastError)
+end
 
 -- clean teardown
 api.Destroy()

@@ -26,7 +26,7 @@ for _, k in ipairs({ "AI", "Fight", "Friend", "Target", "CamLock", "Player", "Ad
 end
 check("no menu button without WindUI", P.buttons.Menu == nil)
 check("diagnostics explain the menu", string.find(api.Diagnostics(), "on-screen buttons", 1, true) ~= nil, api.Diagnostics())
-check("AI button starts OFF", P.buttons.AI.Text == "AI: OFF", P.buttons.AI.Text)
+check("AI button starts OFF", string.find(P.buttons.AI.Text, "AI: OFF", 1, true) == 1, P.buttons.AI.Text)
 
 local enemyChar, enemyRoot = NewCharacter("Rival", Vector3.new(0, 3, -30))
 Live:Add(enemyChar)
@@ -44,7 +44,7 @@ end
 
 P.buttons.AI.Activated:Fire()
 check("AI button turns it on", api.State.enabled == true)
-check("AI button shows ON", P.buttons.AI.Text == "AI: ON", P.buttons.AI.Text)
+check("AI button shows ON", string.find(P.buttons.AI.Text, "AI: ON", 1, true) == 1, P.buttons.AI.Text)
 check("controls module unavailable", ControlsState.enabled == true)
 
 local z0 = MyRoot.Position.Z
@@ -79,7 +79,7 @@ check("RightShift shows it again", P.visible == true)
 RunFrames(30)
 MockUIS.InputBegan:Fire({ UserInputType = Enum.UserInputType.Keyboard, KeyCode = Enum.KeyCode.P }, false)
 check("P turns the AI off without WindUI", api.State.enabled == false)
-check("AI button shows OFF", P.buttons.AI.Text == "AI: OFF", P.buttons.AI.Text)
+check("AI button shows OFF", string.find(P.buttons.AI.Text, "AI: OFF", 1, true) == 1, P.buttons.AI.Text)
 
 -- fold to one line and back
 local fold = P.frame:FindFirstChild("Fold")
