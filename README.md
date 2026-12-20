@@ -79,7 +79,28 @@ Each animation is now sorted:
 | The 4th swing in a row | The finisher of a string | Punishes right after its hit |
 | Two punches in reach take no health | They're blocking | Stops feeding the guard and breaks it (downslam, grab, dash round the back) |
 
-To teach it real ids, see **Teaching it TSB's animations** below.
+Some things it now reads exactly, with no guessing: every character's M1 animations, the block, the dashes, three counter stances (Prey's Peril, Split Second Counter, Spiraling Storm) and about 30 moves, by their animation ids. It also reads the markers TSB puts on a character (`Counter`, `Ragdoll`, `InDash`, the `Blocking` attribute). The ids come from a decompiled copy of the game's own tables and from public scripts, collected in December 2026; the M1, block and dash ids agree across several sources. Ids change with game updates. Anything not in the table is still read by the guessing rules, so an out-of-date table costs accuracy and nothing else.
+
+To add more ids, see **Teaching it TSB's animations** below.
+
+## If it switches itself off
+
+Up to version 2.2 it could switch itself off in two ways. Both are fixed:
+
+- **Its own punch click landed on the menu or the AI button.** A button now ignores a press only when the AI's own click landed on that very button, so your taps always count. Every window the menu library puts on screen is found and avoided. A menu the script can't locate is hidden before it punches, and on phones the menu hides when you switch the AI on (**MENU** brings it back).
+- **Its own W, A, S, D or Space presses were read as you taking control.** Keys the AI holds or pressed in the last second no longer count, and on phones key presses never count (there is no keyboard, so every key press is the AI's own).
+
+If it goes off again, the notification says what switched it off, and so does **Debug → Copy diagnostics** (the line `last switched off by`).
+
+## Camera and Humanize
+
+| Camera mode | What it does |
+|---|---|
+| **Lock** (default) | The view snaps onto the target |
+| **Natural** | No lock. The view turns toward the target the way a person moves the camera: nothing while the target is near the middle, a short reaction delay when it drifts out, then a turn at a limited speed that settles a little off centre |
+| **Off** | You move the camera |
+
+Change it in the **Camera & Movement** tab. **Humanize** on the Main tab switches on the natural camera, a person's reaction time (120 ms, notices 96% of attacks) and a limited turning speed for the character. With Humanize on it reacts later than with it off, so it blocks and counters less often.
 
 ## Target lock
 
@@ -156,7 +177,7 @@ Each one has a switch in the Experimental tab.
 
 ## Teaching it TSB's animations
 
-Out of the box, the runtime guesses what an enemy is doing from animation priority, length and speed. To make it read moves exactly:
+The script ships with a table of known ids (see **Reading the real game**). Anything not in it is guessed from animation priority, length and speed. To add ids, for example after a game update:
 
 1. In the Debug tab, turn on **Animation logger**.
 2. Fight a few rounds.
@@ -223,7 +244,7 @@ This runs:
   - a normal start on PC
   - a phone where WindUI can't be downloaded and the game's own controls fight the AI's movement
   - a start-up that breaks halfway, to check the error box and the clean-up
-- seven real-game fight scenarios in the Roblox mock (see below)
+- eight real-game fight scenarios in the Roblox mock (see below)
 - the headless gauntlet
 
 Latest results, at 90 ms simulated ping:
@@ -231,10 +252,10 @@ Latest results, at 90 ms simulated ping:
 | Check | Result |
 |---|---|
 | Brain spec (Luau) | 461 passed, 0 failed |
-| Roblox run: normal start on PC | 121 passed, 0 failed |
-| Roblox run: phone, no WindUI, controls fighting back | 43 passed, 0 failed |
+| Roblox run: normal start on PC | 135 passed, 0 failed |
+| Roblox run: phone, no WindUI, controls fighting back | 48 passed, 0 failed |
 | Roblox run: start-up breaks halfway | 13 passed, 0 failed |
-| Real-game fight scenarios (7) | 32 passed, 0 failed |
+| Real-game fight scenarios (8) | 41 passed, 0 failed |
 | Normal gauntlet, 12 seeds (the test requires all wins) | 12 of 12 won |
 | Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 10 of 12 won |
 | Brutal gauntlet (two bots attack at once, tougher bots) | 0 of 12 won |
@@ -254,6 +275,7 @@ The arena tells the brain exactly what every bot is doing. The real game doesn't
 | `watcher`: `spam` plus someone standing next to the fight | 4 landed, backed off from the watcher | 13 landed, ignores the watcher |
 | `blocker`: punches do no damage | jumps for the downslam | the same, and it reads the guard from the missing damage |
 | `effects`: tornadoes and craters on the ground | 2 of 11 checks passed | 11 of 11 |
+| `known`: a counter stance, a block and an M1 played with their real ids, and a counter marker | not run (2.2 has no id table) | 9 of 9: no punch into the stance or the marker, guard up on their M1, guard break on their block |
 
 Both columns come from running the same test file against each version. The enemy in these fights doesn't hit back for damage, so they show whether the AI attacks and moves correctly, not whether it wins.
 

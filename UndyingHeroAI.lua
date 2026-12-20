@@ -85,8 +85,35 @@
       counted: the 4th of a string is the finisher, punished right after.
     * Punches in reach that take no health: they're blocking, so it stops
       feeding the guard and breaks it (downslam, grab, dash round the back).
-    To teach it real ids: Debug tab -> Animation Logger, then add them to
-    AnimDB near the top of the RUNTIME section.
+    What it knows exactly (no guessing): every character's M1 animations,
+    the block, the dashes, three counter stances (Prey's Peril, Split Second
+    Counter, Spiraling Storm) and about 30 moves, by their animation ids, and
+    the markers TSB puts on a character ("Counter", "Ragdoll", "InDash", the
+    "Blocking" attribute). The ids come from a decompiled copy of the game's
+    tables and public scripts (December 2026) and change with game updates.
+    To add more: Debug tab -> Animation Logger, then AnimDB near the top of
+    the RUNTIME section.
+
+  IT USED TO SWITCH ITSELF OFF
+    Two causes, both fixed: its own punch click could land on the open menu
+    or the AI button, and its own W/A/S/D/Space presses could be read as you
+    taking control. Now a button ignores a press only when the AI's own
+    click landed on that button, a menu it can't locate on screen is hidden
+    before it punches (on phones the menu hides when you switch the AI on:
+    MENU brings it back), and on phones key presses never count as taking
+    control. If it ever goes off again, the notification says what did it,
+    and so does Debug tab -> Copy diagnostics ("last switched off by").
+
+  CAMERA (Camera tab, or Humanize on the Main tab)
+    Lock     the view snaps onto the target (default).
+    Natural  no lock: the view turns toward the target the way a person
+             moves the camera. Nothing while the target is near the middle,
+             a short reaction delay when it drifts out, then a turn at a
+             limited speed that settles a little off centre.
+    Off      you move the camera.
+    Humanize switches on the natural camera, a person's reaction time
+    (120 ms, notices 96% of attacks) and a limited turning speed for the
+    character.
 
   PUNCH TRAP MODE (T key, PUNCH TRAP button, or Main tab)
     Stays glued to the target and keeps them in hitstun:
@@ -3787,10 +3814,57 @@ local function main()
   -- side | evasive | counter | block. kind: melee | ranged | beam | grab | ult.
   local AnimDB = {
     -- ["rbxassetid://0000000000"] = { action = "counter", kind = "melee", range = 6 },
-    -- forward dashes (ids from public TSB scripts, unverified; they change with updates)
-    ["rbxassetid://10479335397"] = { action = "dash", kind = "melee", range = 18 },
-    ["rbxassetid://13380255751"] = { action = "dash", kind = "melee", range = 18 },
   }
+  -- Known TSB animation ids. Collected in December 2026 from a decompiled copy
+  -- of the game's own tables and from public scripts; the M1, block and dash
+  -- ids agree across several sources, the single moves mostly across two.
+  -- Ids change with game updates: anything not listed here is still read by
+  -- the guessing rules, so a stale list costs accuracy, not function.
+  local function addAnims(ids, entry)
+    for id in string.gmatch(ids, "%d+") do AnimDB[id] = entry end
+  end
+  local M1_ANIM = { action = "m1", kind = "melee", range = 6 }
+  addAnims([[
+    10469493270 10469630950 10469639222 10469643643
+    13532562418 13532600125 13532604085 13294471966
+    13491635433 13296577783 13295919399 13295936866
+    13370310513 13390230973 13378751717 13378708199
+    14004222985 13997092940 14001963401 14136436157
+    15259161390 15240216931 15240176873 15162694192
+    16515503507 16515520431 16515448089 16552234590
+    17889458563 17889461810 17889471098 17889290569
+    17325510002 17325513870 17325522388 17325537719
+    123005629431309 100059874351664 104895379416342 134775406437626
+    125361499827663 105701432344953 104293439261333 114460992057353
+    111644455066361 112778933066374 80488470577181 117726521294150
+    122482492364036 125882667406347 134822631853770 76602138940033
+    10503381238 13379003796 10470104242
+  ]], M1_ANIM)     -- M1 strings of every character, the mini-uppercut and the downslam
+  addAnims("12351854556 15311685628 78521642007560", { action = "counter", kind = "melee", range = 6 })
+                   -- Prey's Peril, Split Second Counter, Spiraling Storm: the stance
+  addAnims("15334974550", { action = "skill", kind = "melee", range = 8 })     -- Split Second Counter landing
+  addAnims("10470389827", { action = "block" })
+  addAnims("10479335397 13380255751", { action = "dash", kind = "melee", range = 18 })   -- forward dash
+  addAnims("10491993682", { action = "dash" })                                           -- back dash (same cooldown)
+  addAnims("10480796021 10480793962", { action = "side" })
+  addAnims("11343250001 14516273501 7807831448", { ignore = true })   -- Death Counter victim, idle, walk
+  addAnims("12447707844", { action = "ult", kind = "ult", range = 12 })
+  for id, move in pairs({
+    ["10468665991"] = "Normal Punch", ["10466974800"] = "Consecutive Punches", ["10471336737"] = "Shove",
+    ["12510170988"] = "Uppercut", ["12272894215"] = "Flowing Water", ["12296882427"] = "Lethal Whirlwind Stream",
+    ["12296113986"] = "Lethal Whirlwind Stream", ["12307656616"] = "Hunter's Grasp",
+    ["12534735382"] = "Machine Gun Blows", ["12502664044"] = "Ignition Burst", ["12509505723"] = "Ignition Burst",
+    ["12618271998"] = "Blitz Shot", ["12684390285"] = "Jet Dive", ["13376869471"] = "Flash Strike",
+    ["13294790250"] = "Whirlwind Kick", ["13376962659"] = "Scatter", ["13501296372"] = "Explosive Shuriken",
+    ["14003607057"] = "Homerun", ["14046756619"] = "Beatdown", ["14299135500"] = "Grand Slam",
+    ["14351441234"] = "Foul Ball", ["15290930205"] = "Quick Slice", ["15145462680"] = "Atmos Cleave",
+    ["15295895753"] = "Pinpoint Cut", ["16139108718"] = "Crushing Pull", ["16431491215"] = "Stone Coffin",
+    ["16597322398"] = "Expulsive Push", ["17838006839"] = "Vanishing Kick", ["18179181663"] = "Head First",
+    ["16945573694"] = "Ravage", ["16944265635"] = "Swift Sweep", ["17325254223"] = "Collateral Ruin",
+    ["15955393872"] = "Wall Combo",
+  }) do
+    AnimDB[id] = { move = move }     -- what the move does comes from the character kits, by name
+  end
 
   local ATTACK_RT = { m1 = true, skill = true, ranged = true, ult = true, grab = true, beam = true }
   local BLOCK_FLAGS = { "Blocking", "Block", "IsBlocking" }
@@ -4236,11 +4310,12 @@ local function main()
   local function classifyByName(name)
     local n = string.gsub(string.lower(name), "[^%a]", "")
     if #n < 3 or n == "animation" or n == "animationtrack" then return nil end
-    for _, w in ipairs(IGNORE_WORDS) do
-      if string.find(n, w, 1, true) then return false end
-    end
+    -- a full move name beats a generic word inside it ("Homerun" contains "run")
     for _, e in ipairs(animMoveIndex()) do
       if string.find(n, e.n, 1, true) then return e.action, e.kind, e.range end
+    end
+    for _, w in ipairs(IGNORE_WORDS) do
+      if string.find(n, w, 1, true) then return false end
     end
     for _, w in ipairs(ANIM_WORDS) do
       if string.find(n, w[1], 1, true) then return w[2], w[3], w[4] end
@@ -4253,7 +4328,15 @@ local function main()
   local function classify(trackObj, root)
     local id = animIdOf(trackObj)
     local known = AnimDB[id] or AnimDB[string.match(id, "%d+") or ""]
-    if known then return known.action, known.kind, known.range, id, true end
+    if known then
+      if known.ignore then return nil, nil, nil, id end
+      if known.move then
+        local a, k, r = classifyByName(known.move)
+        if a then return a, k, r, id, true end
+        return "skill", "melee", 10, id, true
+      end
+      return known.action, known.kind, known.range, id, true
+    end
     local byName, kind, range = classifyByName(nameOf(trackObj))
     if byName == false then return nil, nil, nil, id end
     if byName then return byName, kind, range, id, true end
@@ -4334,11 +4417,40 @@ local function main()
     return info
   end
 
+  -- TSB parents small marker instances to a character while a state lasts
+  -- ("Ragdoll", "Counter", "InDash", ...; names from the game's own client
+  -- script and public scripts). A marker only counts once it has been seen
+  -- absent: something that is simply always there is never read as a state.
+  -- Returns present, and when it appeared.
+  local markerSeen = setmetatable({}, { __mode = "k" })
+  local function marker(model, name)
+    local rec = markerSeen[model]
+    if not rec then
+      rec = {}
+      markerSeen[model] = rec
+    end
+    local has = false
+    pcall(function() has = model:FindFirstChild(name) ~= nil end)
+    local e = rec[name]
+    if not e then
+      e = { absent = not has }
+      rec[name] = e
+    end
+    if not has then
+      e.absent, e.since = true, nil
+      return false
+    end
+    if not e.absent then return false end
+    e.since = e.since or now()
+    return true, e.since
+  end
+
   local function isRagdolled(model, hum)
     if hum.PlatformStand then return true end
     local ok, st = pcall(function() return hum:GetState() end)
     if ok and RAGDOLL_STATES[st] then return true end
-    return flag(model, RAGDOLL_FLAGS)
+    if flag(model, RAGDOLL_FLAGS) then return true end
+    return (marker(model, "Ragdoll"))
   end
 
   local function readPing()
@@ -4907,11 +5019,13 @@ local function main()
     -- its timing counts only right after we pressed something: TSB plays
     -- plenty of other one-shot animations (hit reactions, landings) that would
     -- otherwise freeze the AI.
-    local acting = own.action ~= nil and own.action ~= "dash" and t < own.endT
+    local acting = own.action ~= nil and own.action ~= "dash" and own.action ~= "side" and own.action ~= "block" and t < own.endT
       and (own.sure or own.start <= State.lastActionT + 0.6 and own.start >= State.lastActionT - 0.05)
     -- an M1's animation can run far longer than the swing; the brain times
     -- the string itself, so a guessed M1 animation only holds us briefly
-    if acting and not own.sure and State.lastActionKind == "m1" and t > own.start + 0.28 then acting = false end
+    if acting and (own.action == "m1" or (not own.sure and State.lastActionKind == "m1")) and t > own.start + 0.28 then
+      acting = false
+    end
     if not finite(v.X) or not finite(v.Z) then v = Vector3.new(0, 0, 0) end
     local myKit, myAwake = toolInfo(LocalPlayer, char, t)
     local cooling = hotbarCooling()
@@ -4975,10 +5089,25 @@ local function main()
             o.actionT = info.start
             o.actionSure = info.sure == true
           end
+          -- state markers on the character: a counter stance, a dash
+          if marker(model, "Counter") or marker(model, "HunterCounter") or marker(model, "AtomicCounter") then
+            o.countering = true
+          end
+          local dashing, dashAt = marker(model, "InDash")
+          if dashing and not acting then
+            o.action, o.actionT, o.actionSure = "dash", dashAt, true
+          end
           local aw, full, bar = awakeState(model, player, t, not friendly)
           o.awakened, o.ultFull, o.ult = aw, full, bar
           -- their character (and awakening) from their move tools
           local ek, eAwake = toolInfo(player, model, t)
+          if not ek then
+            -- TSB also names the character in an attribute
+            pcall(function()
+              local ch = model:GetAttribute("Character")
+              if type(ch) == "string" and ch ~= "" then ek = Brain.findKit(ch) end
+            end)
+          end
           o.kit = ek
           if eAwake then o.awakened = true end
           -- a child named Counter appears while The Strongest Hero's Death

@@ -9,6 +9,7 @@
 --   watcher  spam, plus someone standing next to the fight watching
 --   blocker  stands there blocking: punches do no damage
 --   effects  effects on the ground: which are dangers, which are not
+--   known    animations and markers known by id: counter stance, block, their M1
 
 local passed, failed = 0, 0
 local SCEN = MockScenario or "spam"
@@ -108,6 +109,78 @@ if SCEN == "effects" then
   out = math.sqrt(out.X * out.X + out.Z * out.Z)
   check("inside an enemy's tornado: gets out", sawEvade)
   check("ends up clear of it", out > 6, out)
+elseif SCEN == "known" then
+  ----------------------------------------------------------------------------
+  -- animations and markers the script knows by id / name: read exactly, no guessing
+  local enemyChar, enemyRoot, enemyHum, enemyAnimator = addPlayer("Rival", Vector3.new(0, 3, -4))
+  local lastVim = 0
+  local function clicksSince()
+    local n = 0
+    for i = lastVim + 1, #VIMLog do
+      local e = VIMLog[i]
+      if e.down and e.kind == "mouse" then n = n + 1 end
+    end
+    lastVim = #VIMLog
+    return n
+  end
+  local function keyDown(from, name)
+    for i = from + 1, #VIMLog do
+      local e = VIMLog[i]
+      if e.kind == "key" and e.down and e.key == name then return true end
+    end
+    return false
+  end
+  local function hold()
+    enemyRoot.CFrame = CFrame.lookAt(Vector3.new(0, 3, -4), MyRoot.Position)
+    MyRoot.Position = Vector3.new(0, 3, 0)
+  end
+  api.brain:configure({ useSkills = false, autoDash = false })
+  E["AI Enabled"]:Set(true)
+  RunFrames(90, hold)
+  check("punches a player standing in reach", clicksSince() >= 2)
+  -- Prey's Peril stance (a counter): hands off for as long as it lasts
+  RunFrames(30, hold)
+  clicksSince()
+  local sawBait = false
+  enemyAnimator.AnimationPlayed:Fire(NewTrack("rbxassetid://12351854556", 1.0))
+  RunFrames(3, hold)
+  clicksSince()                 -- (a click already on its way when the stance began)
+  RunFrames(48, function()
+    hold()
+    local it = api.State.intent
+    if it and it.state == "BAIT" then sawBait = true end
+  end)
+  check("counter stance known by its id: no punch thrown into it", clicksSince() == 0)
+  check("counter stance: waits it out", sawBait)
+  RunFrames(120, hold)
+  check("punches again once the stance is over", clicksSince() >= 1)
+  -- a counter marker on the character (seen absent first, then present)
+  local mk = NewInstance("Folder", "HunterCounter")
+  enemyChar:Add(mk)
+  RunFrames(4, hold)
+  clicksSince()
+  RunFrames(40, hold)
+  check("counter marker on the character: no punch thrown into it", clicksSince() == 0)
+  mk.Parent = nil
+  RunFrames(120, hold)
+  check("marker gone: punches again", clicksSince() >= 1)
+  -- their real M1 (Saitama's first punch) in reach: guard or counter at once
+  RunFrames(60, hold)
+  local from = #VIMLog
+  enemyAnimator.AnimationPlayed:Fire(NewTrack("rbxassetid://10469493270", 0.9))
+  RunFrames(8, hold)
+  check("their M1 known by its id: guard goes up within a few frames", keyDown(from, "F") or keyDown(from, "Four"))
+  -- the block animation: read as a guard
+  RunFrames(90, hold)
+  local sawGuardRead = false
+  enemyAnimator.AnimationPlayed:Fire(NewTrack("rbxassetid://10470389827", 2.0))
+  RunFrames(60, function()
+    hold()
+    local it = api.State.intent
+    if it and it.state == "GUARDBREAK" then sawGuardRead = true end
+  end)
+  check("their block known by its id: goes for a guard break", sawGuardRead)
+  check("known ids are in the table", api.AnimDB["10469493270"] ~= nil and api.AnimDB["12351854556"].action == "counter")
 else
   ----------------------------------------------------------------------------
   local enemyChar, enemyRoot, enemyHum, enemyAnimator = addPlayer("Rival", Vector3.new(0, 3, -30))
