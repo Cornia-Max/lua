@@ -80,13 +80,18 @@ end
 
 -------------------------------------------------------------------- misc types
 Color3 = { fromRGB = function(r, g, b) return { R = r, G = g, B = b } end }
-UDim2 = { fromOffset = function(x, y) return { x = x, y = y } end, fromScale = function(x, y) return { sx = x, sy = y } end }
+UDim2 = {}
+function UDim2.new(xs, xo, ys, yo) return { X = { Scale = xs or 0, Offset = xo or 0 }, Y = { Scale = ys or 0, Offset = yo or 0 } } end
+function UDim2.fromOffset(x, y) return UDim2.new(0, x, 0, y) end
+function UDim2.fromScale(x, y) return UDim2.new(x, 0, y, 0) end
+Vector2 = { new = function(x, y) return { X = x or 0, Y = y or 0 } end }
 UDim = { new = function(s, o) return { s = s, o = o } end }
 RaycastParams = { new = function() return {} end }
 
+local ENUM_VALUES = { RenderPriority = { First = 0, Input = 100, Camera = 200, Character = 300, Last = 2000 } }
 local function makeEnumType(name)
   return setmetatable({}, { __index = function(t, k)
-    local item = { Name = k, EnumType = name, Value = 2000 }
+    local item = { Name = k, EnumType = name, Value = (ENUM_VALUES[name] and ENUM_VALUES[name][k]) or 2000 }
     rawset(t, k, item)
     return item
   end })
@@ -128,9 +133,35 @@ end
 
 -------------------------------------------------------------------- instances
 local Instance_ = {}
-Instance_.__index = Instance_
+local EVENT_NAMES = { Activated = true, MouseButton1Click = true, InputBegan = true, InputChanged = true,
+  InputEnded = true, AncestryChanged = true, Changed = true, Destroying = true }
+local InstanceMeta = {}
+InstanceMeta.__index = function(self, k)
+  if k == "Parent" then return rawget(self, "_parent") end
+  local m = Instance_[k]
+  if m ~= nil then return m end
+  if EVENT_NAMES[k] then
+    local sig = Signal()
+    rawset(self, k, sig)
+    return sig
+  end
+  return nil
+end
+InstanceMeta.__newindex = function(self, k, v)
+  if k == "Parent" then
+    local old = rawget(self, "_parent")
+    if old == v then return end
+    if old and rawget(old, "_children") then
+      for i, c in ipairs(old._children) do if c == self then table.remove(old._children, i) break end end
+    end
+    rawset(self, "_parent", v)
+    if v and rawget(v, "_children") then table.insert(v._children, self) end
+    return
+  end
+  rawset(self, k, v)
+end
 function NewInstance(className, name)
-  local o = setmetatable({ ClassName = className, Name = name or className, _children = {}, _attrs = {} }, Instance_)
+  local o = setmetatable({ ClassName = className, Name = name or className, _children = {}, _attrs = {} }, InstanceMeta)
   return o
 end
 function Instance_:FindFirstChild(n)
@@ -148,15 +179,25 @@ function Instance_:GetDescendants()
   walk(self)
   return out
 end
+function Instance_:WaitForChild(n) return self:FindFirstChild(n) end
+function Instance_:FindFirstChildWhichIsA(cls, recursive)
+  for _, c in ipairs(recursive and self:GetDescendants() or self._children) do if c:IsA(cls) then return c end end
+  return nil
+end
+function Instance_:GetPropertyChangedSignal() return Signal() end
 function Instance_:IsA(cls)
   if cls == "BasePart" then return self.ClassName == "Part" end
+  if cls == "GuiButton" then return self.ClassName == "TextButton" or self.ClassName == "ImageButton" end
   if cls == "ValueBase" then return self.ClassName == "BoolValue" end
   return self.ClassName == cls
 end
 function Instance_:GetAttribute(n) return self._attrs[n] end
 function Instance_:SetAttribute(n, v) self._attrs[n] = v end
-function Instance_:Destroy() self.Destroyed = true end
-function Instance_:Add(child) table.insert(self._children, child); rawset(child, "Parent", self); return child end
+function Instance_:Destroy()
+  rawset(self, "Destroyed", true)
+  if rawget(self, "_parent") ~= nil then self.Parent = nil end
+end
+function Instance_:Add(child) table.insert(self._children, child); rawset(child, "_parent", self); return child end
 
 Instance = { new = function(cls) return NewInstance(cls) end }
 
@@ -165,16 +206,16 @@ function NewPart(name, pos)
   local p = NewInstance("Part", name)
   local cf = CFrame.new(pos)
   local vel = Vector3.new(0, 0, 0)
-  local mt = getmetatable(p)
   local inst = setmetatable({}, {
-    __index = function(_, k)
+    __index = function(self, k)
+      if k == "Parent" then return rawget(self, "_parent") end
       if k == "Position" then return cf.Position end
       if k == "CFrame" then return cf end
       if k == "AssemblyLinearVelocity" then return vel end
       if k == "Size" then return Vector3.new(2, 2, 1) end
       local v = rawget(p, k)
       if v ~= nil then return v end
-      return mt[k]
+      return Instance_[k]
     end,
     __newindex = function(_, k, v)
       if k == "CFrame" then cf = v
@@ -233,6 +274,13 @@ LocalPlayer = NewInstance("Player", "Me")
 LocalPlayer.Character = MyChar
 LocalPlayer.CharacterAdded = Signal()
 LocalPlayer:Add(PlayerScripts)
+MockPlayerGui = NewInstance("PlayerGui", "PlayerGui")
+MockGuiAt = nil   -- tests can set function(x, y) -> { gui objects }
+function MockPlayerGui:GetGuiObjectsAtPosition(x, y)
+  if MockGuiAt then return MockGuiAt(x, y) end
+  return {}
+end
+LocalPlayer:Add(MockPlayerGui)
 function LocalPlayer:GetNetworkPing() return 0.08 end
 
 PlayerList = { LocalPlayer }
@@ -249,18 +297,25 @@ end
 
 local RenderBinds = {}
 local RunService_ = { Heartbeat = Signal(), RenderStepped = Signal() }
-function RunService_:BindToRenderStep(name, prio, fn) RenderBinds[name] = fn end
+local heartbeatConnect = RunService_.Heartbeat.Connect
+RunService_.Heartbeat.Connect = function(self, fn)
+  if MockFailHeartbeat then error("mock: Heartbeat unavailable") end
+  return heartbeatConnect(self, fn)
+end
+function RunService_:BindToRenderStep(name, prio, fn) RenderBinds[name] = { prio = prio, fn = fn } end
 function RunService_:UnbindFromRenderStep(name) RenderBinds[name] = nil end
 MockRunService = RunService_
 MockRenderBinds = RenderBinds
 
-local UIS = { InputBegan = Signal() }
+local UIS = { InputBegan = Signal(), InputChanged = Signal(), InputEnded = Signal(),
+  TouchEnabled = MockTouch == true, KeyboardEnabled = MockTouch ~= true }
+MockUIS = UIS
 function UIS:GetFocusedTextBox() return nil end
 
 VIMLog = {}
 local VIM_ = {}
 function VIM_:SendKeyEvent(down, key) table.insert(VIMLog, { t = MockTime, kind = "key", down = down, key = key.Name }) end
-function VIM_:SendMouseButtonEvent(x, y, b, down) table.insert(VIMLog, { t = MockTime, kind = "mouse", down = down }) end
+function VIM_:SendMouseButtonEvent(x, y, b, down) table.insert(VIMLog, { t = MockTime, kind = "mouse", down = down, x = x, y = y }) end
 
 local Http = {}
 function Http:JSONEncode(t) return "{json}" end
@@ -268,11 +323,19 @@ local Stats_ = { Network = { ServerStatsItem = { ["Data Ping"] = { GetValue = fu
 local StarterGui_ = {}
 function StarterGui_:SetCore() end
 
+local GuiService_ = {}
+function GuiService_:GetGuiInset() return Vector2.new(0, 36), Vector2.new(0, 0) end
 local Services = { Players = Players_, RunService = RunService_, UserInputService = UIS, HttpService = Http,
-  StarterGui = StarterGui_, VirtualInputManager = VIM_, Stats = Stats_, Workspace = Workspace_ }
-game = {}
+  StarterGui = StarterGui_, VirtualInputManager = VIM_, Stats = Stats_, Workspace = Workspace_, GuiService = GuiService_ }
+game = { Loaded = Signal() }
 function game:GetService(n) return Services[n] or error("no service " .. n) end
-function game:HttpGet(url) return "WINDUI_MOCK:" .. url end
+function game:IsLoaded() return true end
+MockHttpLog = {}
+function game:HttpGet(url)
+  table.insert(MockHttpLog, url)
+  if MockWindUIFail then return "404: Not Found" end
+  return "WINDUI_MOCK:" .. url .. string.rep(" ", 2000)
+end
 
 -------------------------------------------------------------------- WindUI mock
 MockWindUI = { elements = {}, tabs = {}, notifications = {}, window = nil }
@@ -316,7 +379,10 @@ end
 
 local realRequire = require
 require = function(x)
-  if type(x) == "table" and x.__module then return x.__module end
+  if type(x) == "table" and x.__module then
+    if MockRequireFails then error("mock: cannot require this module") end
+    return x.__module
+  end
   return realRequire(x)
 end
 
@@ -332,9 +398,18 @@ function RunFrames(n, perFrame)
     MockTime = MockTime + 1 / 60
     if perFrame then perFrame() end
     RunService_.Heartbeat:Fire(1 / 60)
-    for _, fn in pairs(RenderBinds) do fn(1 / 60) end
+    local binds = {}
+    for _, b in pairs(RenderBinds) do binds[#binds + 1] = b end
+    table.sort(binds, function(a, b) return a.prio < b.prio end)
+    for _, b in ipairs(binds) do b.fn(1 / 60) end
     RunScheduled()
   end
+end
+
+-- A default control script that can't be paused: it zeroes the movement every
+-- frame at Input priority, before the AI's own movement step.
+if MockControlsFight then
+  RunService_:BindToRenderStep("MockControlScript", 100, function() MyHum:Move(Vector3.new(0, 0, 0)) end)
 end
 
 -- Everything below this line is UndyingHeroAI.lua, then the test steps.

@@ -23,6 +23,12 @@ check("experimental toggles", E["Ping-compensated prediction"] ~= nil and E["Ene
   and E["Anticipation"] ~= nil and E["Tactic learner"] ~= nil and E["Director camera"] ~= nil)
 check("friends controls", E["Never attack friends"] ~= nil and E["Add as friend"] ~= nil
   and E["Remove from friends"] ~= nil and E["Friend my current target"] ~= nil and E["Friend-target key"] ~= nil)
+check("loading box removed after start", MockPlayerGui:FindFirstChild("UndyingHeroAI_Boot") == nil)
+check("on-screen panel built", api.Panel ~= nil and MockPlayerGui:FindFirstChild("UndyingHeroAI_Panel") ~= nil)
+check("panel hidden on PC when WindUI works", api.Panel ~= nil and api.Panel.visible == false)
+check("panel has a menu button", api.Panel ~= nil and api.Panel.buttons.Menu ~= nil)
+check("WindUI downloaded once", #MockHttpLog == 1, #MockHttpLog)
+check("diagnostics", string.find(api.Diagnostics(), "menu: WindUI", 1, true) ~= nil, api.Diagnostics())
 check("toggle key is RightShift", MockWindUI.window.ToggleKey and MockWindUI.window.ToggleKey.Name == "RightShift")
 
 -- an enemy player 40 studs away
@@ -39,6 +45,8 @@ check("no input while off", #VIMLog == 0, #VIMLog)
 E["AI Enabled"]:Set(true)
 check("AI on", api.State.enabled == true)
 check("default controls paused", ControlsState.enabled == false)
+check("movement bound right after the controls", MockRenderBinds["UndyingHeroAI_Move"] ~= nil
+  and MockRenderBinds["UndyingHeroAI_Move"].prio == 101)
 
 -- simple physics: enemy walks in, our humanoid follows Humanoid:Move
 local function world()
@@ -127,6 +135,55 @@ check("rival removed", api.Settings.Friends["Rival"] == nil)
 RunFrames(60, world)
 check("rival targeted again", api.State.targetModel == enemyChar)
 
+-- M1 clicks never land on the open menu (a click there would press a menu button)
+MockWindUI.window.Closed = false
+MockWindUI.window.UIElements = { Main = { Visible = true, AbsolutePosition = Vector2.new(340, 120),
+  AbsoluteSize = Vector2.new(600, 480) } }
+RunFrames(40, world)
+local m0 = #VIMLog
+RunFrames(300, world)
+local menuClicks, onMenu = 0, 0
+for i = m0 + 1, #VIMLog do
+  local e = VIMLog[i]
+  if e.kind == "mouse" and e.down then
+    menuClicks = menuClicks + 1
+    if e.x >= 330 and e.x <= 950 and e.y >= 110 and e.y <= 646 then onMenu = onMenu + 1 end
+  end
+end
+check("still clicks with the menu open", menuClicks > 0, menuClicks)
+check("no click lands on the open menu", onMenu == 0, onMenu)
+-- a game button under the free spot is avoided too
+MockGuiAt = function(x, y)
+  if x < 250 then return { { Visible = true, IsA = function(_, c) return c == "GuiButton" end } } end
+  return {}
+end
+RunFrames(40, world)
+local m1 = #VIMLog
+RunFrames(300, world)
+local onButton = 0
+for i = m1 + 1, #VIMLog do
+  local e = VIMLog[i]
+  if e.kind == "mouse" and e.down and e.x < 250 then onButton = onButton + 1 end
+end
+check("no click lands on a game button", onButton == 0, onButton)
+MockGuiAt = nil
+MockWindUI.window.Closed = true
+
+-- the target despawns (died, new body): no errors, the highlight moves to the new body
+local errs0 = api.State.errors
+enemyChar.Parent = nil
+rival.Character = nil
+RunFrames(30, world)
+check("despawned body dropped", api.State.targetModel ~= enemyChar)
+check("no highlight left on the old body", api.State.highlight == nil or api.State.highlight.Adornee ~= enemyChar)
+local char2 = NewCharacter("Rival", Vector3.new(0, 3, -12))
+Live:Add(char2)
+rival.Character = char2
+RunFrames(60)
+check("new body targeted", api.State.targetModel == char2)
+check("new body highlighted", api.State.highlight ~= nil and api.State.highlight.Adornee == char2)
+check("no errors through the respawn", api.State.errors == errs0, api.State.lastError)
+
 -- fight mode off through its keybind: no more M1s
 E["Fight mode key"].Callback("K")
 check("fight mode off", api.brain.cfg.fightMode == false)
@@ -152,11 +209,26 @@ check("default controls restored", ControlsState.enabled == true)
 E["AI on/off key"].Callback("P")
 check("hotkey turns AI on", api.State.enabled == true)
 
+-- our own key listener; WindUI's keybind seeing the same press doesn't double-toggle
+local keyP = { UserInputType = Enum.UserInputType.Keyboard, KeyCode = Enum.KeyCode.P }
+RunFrames(30)
+MockUIS.InputBegan:Fire(keyP, false)
+E["AI on/off key"].Callback("P")
+check("one press = one toggle", api.State.enabled == false)
+RunFrames(30)
+MockUIS.InputBegan:Fire(keyP, false)
+check("key listener toggles it back", api.State.enabled == true)
+RunFrames(30)
+MockUIS.InputBegan:Fire(keyP, true)
+check("keys typed into chat are ignored", api.State.enabled == true)
+
 -- clean teardown
 api.Destroy()
 check("unregistered", MockGenv.UndyingHeroAI == nil)
 check("heartbeat disconnected", MockRunService.Heartbeat:Count() == 0, MockRunService.Heartbeat:Count())
 check("camera unbound", MockRenderBinds["UndyingHeroAI_Camera"] == nil)
+check("movement step unbound", MockRenderBinds["UndyingHeroAI_Move"] == nil)
+check("panel removed", MockPlayerGui:FindFirstChild("UndyingHeroAI_Panel") == nil)
 check("window destroyed", MockWindUI.window.Destroyed == true)
 check("no runtime errors", api.State.errors == 0, api.State.lastError)
 

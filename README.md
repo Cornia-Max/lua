@@ -6,17 +6,36 @@ Everything that runs in Roblox is one file: **`UndyingHeroAI.lua`**.
 
 > **Use it in a private server with people who agreed to fight it.** Running third-party scripts breaks Roblox's Terms of Use and can get the account banned. The script has no anti-cheat bypass, and that risk is yours.
 
+## Running it
+
+Join a TSB server, pick Undying Hero, then run this in your executor (Delta included):
+
+```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/Cornia-Max/lua/refs/heads/claude/peaceful-heisenberg-0856ys/UndyingHeroAI.lua"))()
+```
+
+Or paste the whole of `UndyingHeroAI.lua` into the executor. The one-line version is easier on a phone, where pasting a 3,600-line file can get cut off.
+
+While it starts, a small box at the top of the screen shows each step. Then:
+
+- **PC:** the WindUI window opens. `RightShift` shows or hides it.
+- **Phone or tablet:** a panel of big buttons appears on the left: **AI**, **FIGHT MODE**, **FRIEND MY TARGET**, **TARGET** and **MENU**. Drag it by its title, and press `-` to fold it to one line. On PC you can turn it on in **Main → On-screen buttons**.
+- **If WindUI can't be downloaded** (it tries two sources), the button panel becomes the whole menu. It adds camera lock, a player picker, and add or remove friend.
+- **If anything fails during start-up,** a red box says which step failed and why. Press **Copy error** and send the text to whoever is helping you. Once it's running, **Debug → Copy diagnostics** gives the same kind of report.
+
+To skip WindUI completely and use only the button panel, run `getgenv().UndyingHeroAI_NoWindUI = true` before the script.
+
 ## What it does
 
 - **Controls the character.** Camera, movement, dash (Q), block (F), M1, moves 1 to 4 and Awakening (G). It presses keys through `VirtualInputManager`, the same way a player does.
 - **Detects nearby players and NPCs.** It reads their position, velocity, HP, animations and block/ragdoll state.
 - **Has a fight mode.** It locks the camera onto a target and fights it. With fight mode off, it only defends.
-- **WindUI window** with an on/off switch. `RightShift` shows or hides the window, `P` switches the AI on or off, and `K` switches fight mode. All three keys can be rebound.
+- **WindUI window** with an on/off switch. `RightShift` shows or hides the window, `P` switches the AI on or off, and `K` switches fight mode. All three keys can be rebound. Phones get on-screen buttons instead of keys.
 - **Friends list.** Players you mark as friends are never targeted, never locked onto, and never hit by accident (see below).
 
 ## Friends
 
-Open the **Friends** tab in the WindUI window:
+Open the **Friends** tab in the WindUI window. (Without WindUI, use the panel's **PLAYER** button to pick someone, then **ADD PLAYER AS FRIEND**.)
 
 - **Player** dropdown, then **Add as friend** or **Remove from friends**.
 - **Friend my current target**, or press `L`: marks whoever the AI is locked onto right now. It drops them and moves to the next enemy.

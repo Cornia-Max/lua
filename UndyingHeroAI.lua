@@ -1800,1150 +1800,1854 @@ if game == nil then return Brain end   -- loaded outside Roblox (tests / test ar
 
 --==============================================================================
 --  SECTION 2 :: ROBLOX RUNTIME
---  perception -> brain -> camera / movement / key presses, plus the WindUI panel
+--  perception -> brain -> camera / movement / key presses, plus the menus.
+--  It all runs inside a protected main(): if any step fails, a box on the
+--  screen says which step and why, instead of the script dying silently.
 --==============================================================================
-local Players          = game:GetService("Players")
-local RunService       = game:GetService("RunService")
-local UserInputService = game:GetService("UserInputService")
-local HttpService      = game:GetService("HttpService")
-local StarterGui       = game:GetService("StarterGui")
-local VIM = nil
-pcall(function() VIM = game:GetService("VirtualInputManager") end)
-local StatsService = nil
-pcall(function() StatsService = game:GetService("Stats") end)
-
-local LocalPlayer = Players.LocalPlayer
 local genv = (type(getgenv) == "function" and getgenv()) or _G
 
 -- Running the script twice replaces the old copy cleanly.
-if genv.UndyingHeroAI and type(genv.UndyingHeroAI.Destroy) == "function" then
+if type(genv.UndyingHeroAI) == "table" and type(genv.UndyingHeroAI.Destroy) == "function" then
   pcall(genv.UndyingHeroAI.Destroy)
 end
+genv.UndyingHeroAI = nil
 
 --------------------------------------------------------------------------------
--- Settings
+-- BOOT: where our GUIs live, the loading line and the error box
 --------------------------------------------------------------------------------
-local TARGET_MODES = { "Nearest Player", "Selected Player", "Players + NPCs", "NPCs / Dummies Only" }
+local Boot = { stage = "starting", log = {} }
 
-local Settings = {
-  TargetMode = "Nearest Player",
-  SelectedPlayer = nil,
-  MovementMethod = "Humanoid:Move",   -- or "WASD Keys"
-  CameraSmoothing = 0.35,             -- 0 = snap, 0.95 = very smooth
-  CameraHeight = 1.5,                 -- aim offset on the target (studs)
-  DirectorCam = false,                -- experimental cinematic camera
-  WallScan = true,                    -- raycasts for wall-combo routing
-  HighlightTarget = true,
-  Overlay = true,
-  BrainHz = 30,
-  AnimLogger = false,
-  ConfirmMoves = true,                -- experimental: refund presses that never became a move
-  ToggleKey = "P",
-  FightKey = "K",
-  -- friends: players the AI never targets or hits (Friends tab)
-  Friends = {},                       -- [username] = true, saved between runs
-  ProtectFriends = true,
-  RobloxFriendsAreFriends = false,    -- also protect your Roblox friends list
-  FriendKey = "L",                    -- friend whoever the AI is locked onto
-  FriendPick = nil,
-  Keys = {
-    Dash = "Q", Block = "F", Ult = "G", Jump = "Space",
-    Skills = { "One", "Two", "Three", "Four" },
-    Forward = "W", Back = "S", Left = "A", Right = "D",
-  },
-}
-
--- Animation database: what an animation id means. Fill it with the Animation
--- Logger (Debug tab). action: m1 | skill | ranged | ult | grab | beam | dash |
--- side | evasive | counter | block. kind: melee | ranged | beam | grab | ult.
-local AnimDB = {
-  -- ["rbxassetid://0000000000"] = { action = "counter", kind = "melee", range = 6 },
-}
-
-local ATTACK_RT = { m1 = true, skill = true, ranged = true, ult = true, grab = true, beam = true }
-local BLOCK_FLAGS = { "Blocking", "Block", "IsBlocking" }
-local COUNTER_FLAGS = { "Countering", "Counter", "CounterActive" }
-local RAGDOLL_FLAGS = { "Ragdoll", "Ragdolled", "Knocked" }
-local AWAKE_FLAGS = { "Awakened", "Ultimate Active", "UltActive" }
-
-local brain = Brain.new({
-  seed = math.floor((os.clock() * 1000) % 100000) + 1,
-  extraLead = 0.05,   -- Roblox interpolates other characters ~50ms behind
-  ultBlind = true,    -- if the ult bar can't be read, probe G every few seconds
-})
-
-local State = {
-  enabled = false,
-  conns = {},
-  ids = setmetatable({}, { __mode = "k" }),
-  nextId = 1,
-  tracks = setmetatable({}, { __mode = "k" }),
-  lastDecision = -1,
-  lastActionT = -10,
-  lastBigMove = -10,
-  intent = nil,
-  targetModel = nil,
-  highlight = nil,
-  overlay = nil,
-  overlayLabel = nil,
-  dashHold = nil,
-  controlsDisabled = false,
-  savedAutoRotate = nil,
-  prevCamType = nil,
-  directorSide = 1,
-  directorFlipAt = 0,
-  awakenedUntil = 0,
-  ping = 0,
-  pingAt = -10,
-  wallCache = { t = -10 },
-  unknownAnims = {},
-  errors = 0,
-  lastError = nil,
-  t0 = os.clock(),
-}
-
-local UI = {}
-local WindUI, Window = nil, nil
-
-local function now() return os.clock() - State.t0 end
-
-local function track(conn)
-  State.conns[#State.conns + 1] = conn
-  return conn
+-- Instance.new with properties. A property this Roblox build doesn't know is
+-- skipped instead of stopping the script.
+local function mk(className, props, parent)
+  local o = Instance.new(className)
+  if props then
+    for k, v in pairs(props) do
+      pcall(function() o[k] = v end)
+    end
+  end
+  if parent then o.Parent = parent end
+  return o
 end
 
-local function notify(title, text)
-  if WindUI then
-    pcall(function() WindUI:Notify({ Title = title, Content = text, Duration = 3, Icon = "bot" }) end)
-  else
+local function corner(parent, radius)
+  return mk("UICorner", { CornerRadius = UDim.new(0, radius or 8) }, parent)
+end
+
+-- gethui() (hidden from the game) > CoreGui > PlayerGui
+local function guiHost()
+  if Boot.host then return Boot.host end
+  local host = nil
+  if type(gethui) == "function" then
+    local ok, h = pcall(gethui)
+    if ok and h ~= nil then host = h end
+  end
+  if host == nil then
+    pcall(function()
+      local cg = game:GetService("CoreGui")
+      local probe = Instance.new("ScreenGui")
+      probe.Parent = cg
+      probe:Destroy()
+      host = cg
+    end)
+  end
+  if host == nil then
+    pcall(function()
+      local pl = game:GetService("Players").LocalPlayer
+      host = pl:FindFirstChildOfClass("PlayerGui") or pl:WaitForChild("PlayerGui", 10)
+    end)
+  end
+  Boot.host = host
+  return host
+end
+
+local function newScreenGui(name, order)
+  local host = guiHost()
+  if host then
+    pcall(function()
+      local old = host:FindFirstChild(name)
+      if old then old:Destroy() end
+    end)
+  end
+  local sg = mk("ScreenGui", { Name = name, ResetOnSpawn = false, DisplayOrder = order or 50,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling })
+  if host then pcall(function() sg.Parent = host end) end
+  return sg
+end
+
+local function bootBox(text, isError)
+  pcall(function()
+    if not Boot.gui then
+      Boot.gui = newScreenGui("UndyingHeroAI_Boot", 1000)
+      Boot.frame = mk("Frame", { Name = "Box", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 10),
+        Size = UDim2.fromOffset(380, 34), BackgroundColor3 = Color3.fromRGB(18, 20, 28), BackgroundTransparency = 0.1,
+        BorderSizePixel = 0 }, Boot.gui)
+      corner(Boot.frame, 8)
+      Boot.label = mk("TextLabel", { Name = "Text", BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 6),
+        Size = UDim2.new(1, -24, 1, -12), Font = Enum.Font.GothamMedium, TextSize = 14, TextWrapped = true,
+        TextColor3 = Color3.fromRGB(235, 237, 245), TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Top, Text = "" }, Boot.frame)
+    end
+    Boot.label.Text = text
+    if isError and not Boot.errorShown then
+      Boot.errorShown = true
+      Boot.frame.Size = UDim2.fromOffset(460, 240)
+      Boot.frame.BackgroundColor3 = Color3.fromRGB(70, 18, 24)
+      Boot.label.Size = UDim2.new(1, -24, 1, -60)
+      local copy = mk("TextButton", { Name = "Copy", AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 12, 1, -10),
+        Size = UDim2.fromOffset(150, 36), BackgroundColor3 = Color3.fromRGB(52, 58, 80), BorderSizePixel = 0,
+        Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = Color3.fromRGB(255, 255, 255), Text = "Copy error" }, Boot.frame)
+      corner(copy, 8)
+      local close = mk("TextButton", { Name = "Close", AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -12, 1, -10),
+        Size = UDim2.fromOffset(110, 36), BackgroundColor3 = Color3.fromRGB(52, 58, 80), BorderSizePixel = 0,
+        Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = Color3.fromRGB(255, 255, 255), Text = "Close" }, Boot.frame)
+      corner(close, 8)
+      copy.Activated:Connect(function()
+        if type(setclipboard) == "function" then
+          pcall(setclipboard, Boot.report or text)
+          copy.Text = "Copied"
+        else
+          print(Boot.report or text)
+          copy.Text = "Printed (F9)"
+        end
+      end)
+      close.Activated:Connect(function()
+        pcall(function() Boot.gui:Destroy() end)
+        Boot.gui, Boot.frame, Boot.label = nil, nil, nil
+      end)
+    end
+  end)
+end
+
+local function bootStage(msg)
+  Boot.stage = msg
+  Boot.log[#Boot.log + 1] = msg
+  if #Boot.log > 30 then table.remove(Boot.log, 1) end
+  print("[UndyingHeroAI] " .. msg)
+  if Boot.label and not Boot.errorShown then
+    pcall(function() Boot.label.Text = "Undying Hero AI: " .. msg end)
+  end
+end
+
+local function bootDone()
+  if Boot.gui and not Boot.errorShown then
+    pcall(function() Boot.gui:Destroy() end)
+    Boot.gui, Boot.frame, Boot.label = nil, nil, nil
+  end
+end
+
+bootBox("Undying Hero AI: starting...", false)
+pcall(function()
+  if not game:IsLoaded() then game.Loaded:Wait() end
+end)
+
+local function main()
+  bootStage("reading game services")
+  local Players          = game:GetService("Players")
+  local RunService       = game:GetService("RunService")
+  local UserInputService = game:GetService("UserInputService")
+  local HttpService      = game:GetService("HttpService")
+  local StarterGui       = game:GetService("StarterGui")
+  local VIM, StatsService, GuiService = nil, nil, nil
+  pcall(function() VIM = game:GetService("VirtualInputManager") end)
+  pcall(function() StatsService = game:GetService("Stats") end)
+  pcall(function() GuiService = game:GetService("GuiService") end)
+
+  local LocalPlayer = Players.LocalPlayer
+  local waited = 0
+  while LocalPlayer == nil and waited < 30 do
+    task.wait(0.25)
+    waited = waited + 0.25
+    LocalPlayer = Players.LocalPlayer
+  end
+  if LocalPlayer == nil then error("LocalPlayer not found: run this while you are in a game", 0) end
+
+  -- phone / tablet: no keyboard, so the on-screen buttons are shown
+  local IS_TOUCH = false
+  pcall(function() IS_TOUCH = UserInputService.TouchEnabled == true and UserInputService.KeyboardEnabled ~= true end)
+
+  ------------------------------------------------------------------------------
+  -- Settings
+  ------------------------------------------------------------------------------
+  bootStage("setting up")
+  local TARGET_MODES = { "Nearest Player", "Selected Player", "Players + NPCs", "NPCs / Dummies Only" }
+
+  local Settings = {
+    TargetMode = "Nearest Player",
+    SelectedPlayer = nil,
+    MovementMethod = "Humanoid:Move",   -- or "WASD Keys"
+    CameraSmoothing = 0.35,             -- 0 = snap, 0.95 = very smooth
+    CameraHeight = 1.5,                 -- aim offset on the target (studs)
+    DirectorCam = false,                -- experimental cinematic camera
+    WallScan = true,                    -- raycasts for wall-combo routing
+    HighlightTarget = true,
+    Overlay = true,
+    BrainHz = 30,
+    AnimLogger = false,
+    ConfirmMoves = true,                -- experimental: refund presses that never became a move
+    ToggleKey = "P",
+    FightKey = "K",
+    -- friends: players the AI never targets or hits (Friends tab)
+    Friends = {},                       -- [username] = true, saved between runs
+    ProtectFriends = true,
+    RobloxFriendsAreFriends = false,    -- also protect your Roblox friends list
+    FriendKey = "L",                    -- friend whoever the AI is locked onto
+    FriendPick = nil,
+    Keys = {
+      Dash = "Q", Block = "F", Ult = "G", Jump = "Space",
+      Skills = { "One", "Two", "Three", "Four" },
+      Forward = "W", Back = "S", Left = "A", Right = "D",
+    },
+  }
+
+  -- Animation database: what an animation id means. Fill it with the Animation
+  -- Logger (Debug tab). action: m1 | skill | ranged | ult | grab | beam | dash |
+  -- side | evasive | counter | block. kind: melee | ranged | beam | grab | ult.
+  local AnimDB = {
+    -- ["rbxassetid://0000000000"] = { action = "counter", kind = "melee", range = 6 },
+  }
+
+  local ATTACK_RT = { m1 = true, skill = true, ranged = true, ult = true, grab = true, beam = true }
+  local BLOCK_FLAGS = { "Blocking", "Block", "IsBlocking" }
+  local COUNTER_FLAGS = { "Countering", "Counter", "CounterActive" }
+  local RAGDOLL_FLAGS = { "Ragdoll", "Ragdolled", "Knocked" }
+  local AWAKE_FLAGS = { "Awakened", "Ultimate Active", "UltActive" }
+
+  local brain = Brain.new({
+    seed = math.floor((os.clock() * 1000) % 100000) + 1,
+    extraLead = 0.05,   -- Roblox interpolates other characters ~50ms behind
+    ultBlind = true,    -- if the ult bar can't be read, probe G every few seconds
+  })
+
+  local State = {
+    enabled = false,
+    conns = {},
+    ids = setmetatable({}, { __mode = "k" }),
+    nextId = 1,
+    tracks = setmetatable({}, { __mode = "k" }),
+    lastDecision = -1,
+    lastActionT = -10,
+    lastBigMove = -10,
+    intent = nil,
+    targetModel = nil,
+    highlight = nil,
+    highlightFor = nil,
+    overlay = nil,
+    overlayLabel = nil,
+    dashHold = nil,
+    controlsDisabled = false,
+    savedAutoRotate = nil,
+    prevCamType = nil,
+    directorSide = 1,
+    directorFlipAt = 0,
+    awakenedUntil = 0,
+    ping = 0,
+    pingAt = -10,
+    wallCache = { t = -10 },
+    unknownAnims = {},
+    selfRagdolled = false,
+    clickPt = nil,
+    errors = 0,
+    lastError = nil,
+    uiErrors = 0,
+    uiMade = 0,
+    windUIError = nil,
+    t0 = os.clock(),
+  }
+
+  local UI = { keys = {} }
+  local WindUI, Window, Panel = nil, nil, nil
+
+  local function now() return os.clock() - State.t0 end
+
+  local function track(conn)
+    State.conns[#State.conns + 1] = conn
+    return conn
+  end
+
+  local function finite(x) return type(x) == "number" and x == x and x > -1e9 and x < 1e9 end
+
+  local function notify(title, text)
+    if WindUI and Window then
+      local ok = pcall(function() WindUI:Notify({ Title = title, Content = text, Duration = 3, Icon = "bot" }) end)
+      if ok then return end
+    end
     pcall(function() StarterGui:SetCore("SendNotification", { Title = title, Text = text, Duration = 3 }) end)
   end
-end
 
-local function getChar()
-  local c = LocalPlayer.Character
-  if not c then return nil end
-  local hum = c:FindFirstChildOfClass("Humanoid")
-  local root = c:FindFirstChild("HumanoidRootPart")
-  if not hum or not root then return nil end
-  return c, hum, root
-end
-
-local function flag(model, names)
-  for _, n in ipairs(names) do
-    local ok, a = pcall(function() return model:GetAttribute(n) end)
-    if ok and a == true then return true end
-    local c = model:FindFirstChild(n)
-    if c and c:IsA("BoolValue") and c.Value then return true end
+  local function viewport()
+    local cam = workspace.CurrentCamera
+    if cam then return cam.ViewportSize.X, cam.ViewportSize.Y end
+    return 1280, 720
   end
-  return false
-end
 
---------------------------------------------------------------------------------
--- INPUT: key presses and M1 through VirtualInputManager (executor fallback)
---------------------------------------------------------------------------------
-local Input = { held = {} }
-local VK = { Q = 0x51, F = 0x46, G = 0x47, W = 0x57, A = 0x41, S = 0x53, D = 0x44,
-             One = 0x31, Two = 0x32, Three = 0x33, Four = 0x34, Space = 0x20 }
-
-local function sendKey(down, name)
-  if VIM then
-    local ok = pcall(function() VIM:SendKeyEvent(down, Enum.KeyCode[name], false, game) end)
-    if ok then return end
+  local function getChar()
+    local c = LocalPlayer.Character
+    if not c then return nil end
+    local hum = c:FindFirstChildOfClass("Humanoid")
+    local root = c:FindFirstChild("HumanoidRootPart")
+    if not hum or not root then return nil end
+    return c, hum, root
   end
-  local fn = keyrelease
-  if down then fn = keypress end
-  if type(fn) == "function" and VK[name] then pcall(fn, VK[name]) end
-end
 
-function Input.down(name)
-  if not Input.held[name] then
-    Input.held[name] = true
-    sendKey(true, name)
+  local function flag(model, names)
+    for _, n in ipairs(names) do
+      local ok, a = pcall(function() return model:GetAttribute(n) end)
+      if ok and a == true then return true end
+      local c = model:FindFirstChild(n)
+      if c and c:IsA("BoolValue") and c.Value then return true end
+    end
+    return false
   end
-end
 
-function Input.up(name)
-  if Input.held[name] then
-    Input.held[name] = nil
-    sendKey(false, name)
+  ------------------------------------------------------------------------------
+  -- INPUT: key presses and M1 through VirtualInputManager (executor fallback)
+  ------------------------------------------------------------------------------
+  local Input = { held = {}, sentAt = {} }
+  local VK = { Q = 0x51, F = 0x46, G = 0x47, W = 0x57, A = 0x41, S = 0x53, D = 0x44,
+               One = 0x31, Two = 0x32, Three = 0x33, Four = 0x34, Space = 0x20 }
+
+  local function sendKey(down, name)
+    Input.sentAt[name] = os.clock()
+    if VIM then
+      local ok = pcall(function() VIM:SendKeyEvent(down, Enum.KeyCode[name], false, game) end)
+      if ok then return end
+    end
+    local fn = keyrelease
+    if down then fn = keypress end
+    if type(fn) == "function" and VK[name] then pcall(fn, VK[name]) end
   end
-end
 
-function Input.tap(name, hold)
-  Input.down(name)
-  task.delay(hold or 0.06, function() Input.up(name) end)
-end
-
-function Input.click()
-  local cam = workspace.CurrentCamera
-  local x, y = 0, 0
-  if cam then x, y = cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5 end
-  if VIM then
-    local ok = pcall(function() VIM:SendMouseButtonEvent(x, y, 0, true, game, 1) end)
-    if ok then
-      task.delay(0.03, function()
-        pcall(function() VIM:SendMouseButtonEvent(x, y, 0, false, game, 1) end)
-      end)
-      return
+  function Input.down(name)
+    if not Input.held[name] then
+      Input.held[name] = true
+      sendKey(true, name)
     end
   end
-  if type(mouse1click) == "function" then pcall(mouse1click) end
-end
 
-function Input.releaseAll()
-  local names = {}
-  for name in pairs(Input.held) do names[#names + 1] = name end
-  for _, name in ipairs(names) do Input.up(name) end
-end
+  function Input.up(name)
+    if Input.held[name] then
+      Input.held[name] = nil
+      sendKey(false, name)
+    end
+  end
 
--- Default PlayerModule controls fight Humanoid:Move, so we pause them while the AI drives.
-local Controls = nil
-local function setControls(enabled)
-  if Controls == nil then
-    Controls = false
+  function Input.tap(name, hold)
+    Input.down(name)
+    task.delay(hold or 0.06, function() Input.up(name) end)
+  end
+
+  -- M1 clicks must never land on a menu or a button (that would press the
+  -- button instead of attacking), so the click goes to a free spot on screen.
+  local CLICK_SPOTS = { { 0.5, 0.5 }, { 0.5, 0.32 }, { 0.5, 0.68 }, { 0.32, 0.5 }, { 0.68, 0.5 },
+                        { 0.3, 0.3 }, { 0.7, 0.3 }, { 0.5, 0.18 }, { 0.15, 0.5 }, { 0.85, 0.5 },
+                        { 0.15, 0.25 }, { 0.85, 0.25 }, { 0.5, 0.85 } }
+
+  local function rectOf(obj)
+    local r = nil
     pcall(function()
-      local ps = LocalPlayer:FindFirstChild("PlayerScripts")
-      local pm = ps and ps:FindFirstChild("PlayerModule")
-      if pm then Controls = require(pm):GetControls() end
+      if obj and obj.Visible ~= false then
+        local p, s = obj.AbsolutePosition, obj.AbsoluteSize
+        if p and s and s.X > 0 and s.Y > 0 then r = { p.X, p.Y, p.X + s.X, p.Y + s.Y } end
+      end
     end)
+    return r
   end
-  if Controls then
-    pcall(function()
-      if enabled then Controls:Enable() else Controls:Disable() end
-    end)
+
+  local function coveredRects()
+    local rects = {}
+    if Panel and Panel.visible then
+      local r = rectOf(Panel.frame)
+      if r then rects[#rects + 1] = r end
+    end
+    if Window then
+      pcall(function()
+        if Window.Closed ~= true then
+          local r = rectOf(Window.UIElements.Main)
+          if r then rects[#rects + 1] = r end
+        end
+      end)
+    end
+    if Boot.frame then
+      local r = rectOf(Boot.frame)
+      if r then rects[#rects + 1] = r end
+    end
+    return rects
   end
-end
 
---------------------------------------------------------------------------------
--- PERCEPTION
---------------------------------------------------------------------------------
-local PRIORITY_ACTION = {}
-for _, n in ipairs({ "Action", "Action2", "Action3", "Action4" }) do
-  pcall(function() PRIORITY_ACTION[Enum.AnimationPriority[n]] = true end)
-end
-local RAGDOLL_STATES = {}
-for _, n in ipairs({ "Physics", "FallingDown", "Ragdoll", "PlatformStanding" }) do
-  pcall(function() RAGDOLL_STATES[Enum.HumanoidStateType[n]] = true end)
-end
-
-local function idFor(obj)
-  local id = State.ids[obj]
-  if not id then
-    id = State.nextId
-    State.nextId = State.nextId + 1
-    State.ids[obj] = id
-  end
-  return id
-end
-
-local function animIdOf(trackObj)
-  local ok, id = pcall(function() return trackObj.Animation.AnimationId end)
-  if ok and id then return tostring(id) end
-  return "?"
-end
-
--- Animation reading: known ids from AnimDB, otherwise heuristics.
-local function classify(trackObj, root)
-  local id = animIdOf(trackObj)
-  local known = AnimDB[id] or AnimDB[string.match(id, "%d+") or ""]
-  if known then return known.action, known.kind, known.range, id end
-  if trackObj.Looped then return nil, nil, nil, id end
-  if not PRIORITY_ACTION[trackObj.Priority] then return nil, nil, nil, id end
-  local speed = 0
-  if root then speed = root.AssemblyLinearVelocity.Magnitude end
-  if speed > 45 then return "dash", nil, nil, id end
-  local len = trackObj.Length or 0
-  if len > 0 and len < 0.75 then return "m1", "melee", 7, id end
-  return "skill", "melee", 10, id
-end
-
-local function logAnim(model, id, guess, trackObj)
-  local e = State.unknownAnims[id]
-  if not e then
-    e = { id = id, guess = guess, count = 0, length = trackObj.Length or 0, seenOn = model.Name }
-    State.unknownAnims[id] = e
-    print(string.format("[UndyingHeroAI] new animation %s on %s  guess=%s  length=%.2f", id, model.Name, tostring(guess), e.length))
-  end
-  e.count = e.count + 1
-end
-
-local function watchCharacter(model)
-  local info = State.tracks[model]
-  if info then return info end
-  info = { action = nil, kind = nil, range = nil, start = -10, endT = -10 }
-  State.tracks[model] = info
-  local hum = model:FindFirstChildOfClass("Humanoid")
-  local animator = hum and hum:FindFirstChildOfClass("Animator")
-  if animator then
-    track(animator.AnimationPlayed:Connect(function(trackObj)
-      local root = model:FindFirstChild("HumanoidRootPart")
-      local action, kind, range, id = classify(trackObj, root)
-      if Settings.AnimLogger and not AnimDB[id] then logAnim(model, id, action, trackObj) end
-      if action then
-        local t = now()
-        info.action, info.kind, info.range, info.start = action, kind, range, t
-        local len = trackObj.Length
-        if not len or len <= 0 then len = 0.6 end
-        info.endT = t + math.min(len, 2.5)
-        trackObj.Stopped:Connect(function()
-          if info.start == t then info.endT = math.min(info.endT, now()) end
+  -- returns nil when menus cover every spot: then no click is sent at all
+  local function clickPoint()
+    local t = os.clock()
+    if State.clickPt and t - State.clickPt.t < 0.5 then return State.clickPt.x, State.clickPt.y end
+    local vw, vh = viewport()
+    local inset = 0
+    pcall(function() inset = GuiService:GetGuiInset().Y end)
+    local rects = coveredRects()
+    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    local bx, by = nil, nil
+    for _, s in ipairs(CLICK_SPOTS) do
+      local x, y = vw * s[1], vh * s[2]
+      local free = true
+      for _, r in ipairs(rects) do
+        -- check both screen and GUI coordinates (a ScreenGui may or may not skip the top bar)
+        for _, yy in ipairs({ y, y - inset }) do
+          if x >= r[1] - 10 and x <= r[3] + 10 and yy >= r[2] - 10 and yy <= r[4] + 10 then free = false end
+        end
+      end
+      if free and pg then
+        pcall(function()
+          for _, yy in ipairs({ y - inset, y }) do
+            for _, g in ipairs(pg:GetGuiObjectsAtPosition(x, yy)) do
+              if g.Visible and (g:IsA("GuiButton") or g:IsA("TextBox")) then free = false end
+            end
+          end
         end)
       end
-    end))
+      if free then
+        bx, by = x, y
+        break
+      end
+    end
+    State.clickPt = { t = t, x = bx, y = by }
+    return bx, by
   end
-  return info
-end
 
-local function isRagdolled(model, hum)
-  if hum.PlatformStand then return true end
-  local ok, st = pcall(function() return hum:GetState() end)
-  if ok and RAGDOLL_STATES[st] then return true end
-  return flag(model, RAGDOLL_FLAGS)
-end
-
-local function readPing()
-  if StatsService then
-    local ok, ms = pcall(function() return StatsService.Network.ServerStatsItem["Data Ping"]:GetValue() end)
-    if ok and type(ms) == "number" and ms > 0 then return ms / 1000 end
+  function Input.click()
+    local x, y = clickPoint()
+    if not x then return end
+    if VIM then
+      local ok = pcall(function() VIM:SendMouseButtonEvent(x, y, 0, true, game, 1) end)
+      if ok then
+        task.delay(0.03, function()
+          pcall(function() VIM:SendMouseButtonEvent(x, y, 0, false, game, 1) end)
+        end)
+        return
+      end
+    end
+    if type(mouse1click) == "function" then pcall(mouse1click) end
   end
-  local ok, p = pcall(function() return LocalPlayer:GetNetworkPing() end)
-  if ok and type(p) == "number" and p > 0 then return p end
-  return 0
-end
 
-local function readUlt(char)
-  for _, src in ipairs({ LocalPlayer, char }) do
-    for _, n in ipairs({ "Ultimate", "UltimateBar", "Awakening", "Ult" }) do
-      local ok, v = pcall(function() return src:GetAttribute(n) end)
-      if ok and type(v) == "number" then return v end
+  function Input.releaseAll()
+    local names = {}
+    for name in pairs(Input.held) do names[#names + 1] = name end
+    for _, name in ipairs(names) do Input.up(name) end
+  end
+
+  -- Default PlayerModule controls fight Humanoid:Move, so we pause them while
+  -- the AI drives. If the executor can't require the module, movement is still
+  -- applied after the controls every frame (see moveStep).
+  local Controls = nil
+  local function setControls(enabled)
+    if Controls == nil then
+      Controls = false
+      pcall(function()
+        local ps = LocalPlayer:FindFirstChild("PlayerScripts")
+        local pm = ps and ps:FindFirstChild("PlayerModule")
+        if pm then Controls = require(pm):GetControls() end
+      end)
+    end
+    if Controls then
+      pcall(function()
+        if enabled then Controls:Enable() else Controls:Disable() end
+      end)
     end
   end
-  return nil
-end
 
-local rayParams = RaycastParams.new()
-rayParams.FilterType = Enum.RaycastFilterType.Exclude
-
--- Nearest wall around a character (8 horizontal rays), cached at 5 Hz.
-local function wallInfo(model, root)
-  local c = State.wallCache
-  if c.model == model and now() - c.t < 0.2 then return c.dir, c.dist end
-  local exclude = { model }
-  if LocalPlayer.Character then exclude[#exclude + 1] = LocalPlayer.Character end
-  local live = workspace:FindFirstChild("Live")
-  if live then exclude[#exclude + 1] = live end
-  rayParams.FilterDescendantsInstances = exclude
-  local best, bestDir = 99, nil
-  for i = 0, 7 do
-    local a = i / 8 * math.pi * 2
-    local dir = Vector3.new(math.cos(a), 0, math.sin(a))
-    local hit = workspace:Raycast(root.Position, dir * 18, rayParams)
-    if hit then
-      local d = (hit.Position - root.Position).Magnitude
-      if d < best then best, bestDir = d, dir end
-    end
+  ------------------------------------------------------------------------------
+  -- PERCEPTION
+  ------------------------------------------------------------------------------
+  local PRIORITY_ACTION = {}
+  for _, n in ipairs({ "Action", "Action2", "Action3", "Action4" }) do
+    pcall(function() PRIORITY_ACTION[Enum.AnimationPriority[n]] = true end)
   end
-  State.wallCache = { model = model, t = now(), dir = bestDir, dist = best }
-  return bestDir, best
-end
+  local RAGDOLL_STATES = {}
+  for _, n in ipairs({ "Physics", "FallingDown", "Ragdoll", "PlatformStanding" }) do
+    pcall(function() RAGDOLL_STATES[Enum.HumanoidStateType[n]] = true end)
+  end
 
-local function scanProjectiles(myPos)
-  local out = {}
-  local folder = workspace:FindFirstChild("Thrown")
-  if not folder then return out end
-  for _, d in ipairs(folder:GetDescendants()) do
-    if d:IsA("BasePart") then
-      local v = d.AssemblyLinearVelocity
-      if v.Magnitude > 40 and (d.Position - myPos).Magnitude < 70 then
-        out[#out + 1] = { id = idFor(d), pos = { x = d.Position.X, y = d.Position.Y, z = d.Position.Z },
-                          vel = { x = v.X, y = v.Y, z = v.Z }, radius = math.max(d.Size.X, d.Size.Z) * 0.5 }
+  local function idFor(obj)
+    local id = State.ids[obj]
+    if not id then
+      id = State.nextId
+      State.nextId = State.nextId + 1
+      State.ids[obj] = id
+    end
+    return id
+  end
+
+  local function animIdOf(trackObj)
+    local ok, id = pcall(function() return trackObj.Animation.AnimationId end)
+    if ok and id then return tostring(id) end
+    return "?"
+  end
+
+  -- Animation reading: known ids from AnimDB, otherwise heuristics.
+  local function classify(trackObj, root)
+    local id = animIdOf(trackObj)
+    local known = AnimDB[id] or AnimDB[string.match(id, "%d+") or ""]
+    if known then return known.action, known.kind, known.range, id end
+    if trackObj.Looped then return nil, nil, nil, id end
+    if not PRIORITY_ACTION[trackObj.Priority] then return nil, nil, nil, id end
+    local speed = 0
+    if root then speed = root.AssemblyLinearVelocity.Magnitude end
+    if speed > 45 then return "dash", nil, nil, id end
+    local len = trackObj.Length or 0
+    if len > 0 and len < 0.75 then return "m1", "melee", 7, id end
+    return "skill", "melee", 10, id
+  end
+
+  local function logAnim(model, id, guess, trackObj)
+    local e = State.unknownAnims[id]
+    if not e then
+      e = { id = id, guess = guess, count = 0, length = trackObj.Length or 0, seenOn = model.Name }
+      State.unknownAnims[id] = e
+      print(string.format("[UndyingHeroAI] new animation %s on %s  guess=%s  length=%.2f", id, model.Name, tostring(guess), e.length))
+    end
+    e.count = e.count + 1
+  end
+
+  -- Hooks a character's Animator. A character whose Animator isn't there yet
+  -- is retried every 0.5 s; the hook is dropped when the character leaves.
+  local function watchCharacter(model)
+    local info = State.tracks[model]
+    if not info then
+      info = { action = nil, kind = nil, range = nil, start = -10, endT = -10, hooked = false, nextTry = -10 }
+      State.tracks[model] = info
+    end
+    if info.hooked then return info end
+    local t0 = now()
+    if t0 < info.nextTry then return info end
+    info.nextTry = t0 + 0.5
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    local animator = hum and hum:FindFirstChildOfClass("Animator")
+    if not animator then return info end
+    info.hooked = true
+    local played = animator.AnimationPlayed:Connect(function(trackObj)
+      pcall(function()
+        local root = model:FindFirstChild("HumanoidRootPart")
+        local action, kind, range, id = classify(trackObj, root)
+        if Settings.AnimLogger and not AnimDB[id] then logAnim(model, id, action, trackObj) end
+        if action then
+          local t = now()
+          info.action, info.kind, info.range, info.start = action, kind, range, t
+          local len = trackObj.Length
+          if not len or len <= 0 then len = 0.6 end
+          info.endT = t + math.min(len, 2.5)
+          trackObj.Stopped:Connect(function()
+            if info.start == t then info.endT = math.min(info.endT, now()) end
+          end)
+        end
+      end)
+    end)
+    track(played)
+    pcall(function()
+      local gone
+      gone = model.AncestryChanged:Connect(function(_, parent)
+        if parent == nil then
+          info.hooked = false
+          pcall(function() played:Disconnect() end)
+          pcall(function() gone:Disconnect() end)
+        end
+      end)
+      track(gone)
+    end)
+    return info
+  end
+
+  local function isRagdolled(model, hum)
+    if hum.PlatformStand then return true end
+    local ok, st = pcall(function() return hum:GetState() end)
+    if ok and RAGDOLL_STATES[st] then return true end
+    return flag(model, RAGDOLL_FLAGS)
+  end
+
+  local function readPing()
+    if StatsService then
+      local ok, ms = pcall(function() return StatsService.Network.ServerStatsItem["Data Ping"]:GetValue() end)
+      if ok and type(ms) == "number" and ms > 0 then return ms / 1000 end
+    end
+    local ok, p = pcall(function() return LocalPlayer:GetNetworkPing() end)
+    if ok and type(p) == "number" and p > 0 then return p end
+    return 0
+  end
+
+  local function readUlt(char)
+    for _, src in ipairs({ LocalPlayer, char }) do
+      for _, n in ipairs({ "Ultimate", "UltimateBar", "Awakening", "Ult" }) do
+        local ok, v = pcall(function() return src:GetAttribute(n) end)
+        if ok and type(v) == "number" and v == v then return v end
+      end
+    end
+    return nil
+  end
+
+  local rayParams = RaycastParams.new()
+  pcall(function() rayParams.FilterType = Enum.RaycastFilterType.Exclude end)
+
+  -- Nearest wall around a character (8 horizontal rays), cached at 5 Hz.
+  local function wallInfo(model, root)
+    local c = State.wallCache
+    if c.model == model and now() - c.t < 0.2 then return c.dir, c.dist end
+    local exclude = { model }
+    if LocalPlayer.Character then exclude[#exclude + 1] = LocalPlayer.Character end
+    local live = workspace:FindFirstChild("Live")
+    if live then exclude[#exclude + 1] = live end
+    rayParams.FilterDescendantsInstances = exclude
+    local best, bestDir = 99, nil
+    for i = 0, 7 do
+      local a = i / 8 * math.pi * 2
+      local dir = Vector3.new(math.cos(a), 0, math.sin(a))
+      local hit = workspace:Raycast(root.Position, dir * 18, rayParams)
+      if hit then
+        local d = (hit.Position - root.Position).Magnitude
+        if d < best then best, bestDir = d, dir end
+      end
+    end
+    State.wallCache = { model = model, t = now(), dir = bestDir, dist = best }
+    return bestDir, best
+  end
+
+  -- Projectiles: the Thrown folder is searched for moving parts 10 times a
+  -- second (it can hold hundreds of effect parts); the parts found are read
+  -- fresh on every brain tick.
+  local projParts, projScanAt = {}, -10
+  local function scanProjectiles(myPos)
+    local t = now()
+    if t - projScanAt >= 0.1 then
+      projScanAt = t
+      projParts = {}
+      local folder = workspace:FindFirstChild("Thrown")
+      if folder then
+        local kids = folder:GetChildren()
+        for i = 1, math.min(#kids, 300) do
+          local d = kids[i]
+          local part = nil
+          if d:IsA("BasePart") then part = d else part = d:FindFirstChildWhichIsA("BasePart", true) end
+          if part and part.AssemblyLinearVelocity.Magnitude > 25 and (part.Position - myPos).Magnitude < 90 then
+            projParts[#projParts + 1] = part
+            if #projParts >= 24 then break end
+          end
+        end
+      end
+    end
+    local out = {}
+    for _, d in ipairs(projParts) do
+      local ok, pos, v, size = pcall(function() return d.Position, d.AssemblyLinearVelocity, d.Size end)
+      if ok and d.Parent ~= nil and finite(v.X) and finite(v.Z) and v.Magnitude > 40 and (pos - myPos).Magnitude < 70 then
+        out[#out + 1] = { id = idFor(d), pos = { x = pos.X, y = pos.Y, z = pos.Z },
+                          vel = { x = v.X, y = v.Y, z = v.Z }, radius = math.max(size.X, size.Z) * 0.5 }
         if #out >= 12 then break end
       end
     end
+    return out
   end
-  return out
-end
 
-local function gatherCharacters()
-  local list, seen = {}, {}
-  local live = workspace:FindFirstChild("Live")
-  if live then
-    for _, m in ipairs(live:GetChildren()) do
-      if m:IsA("Model") then seen[m] = true; list[#list + 1] = m end
+  local function gatherCharacters()
+    local list, seen = {}, {}
+    local live = workspace:FindFirstChild("Live")
+    if live then
+      for _, m in ipairs(live:GetChildren()) do
+        if m:IsA("Model") then seen[m] = true; list[#list + 1] = m end
+      end
     end
-  end
-  for _, pl in ipairs(Players:GetPlayers()) do
-    local c = pl.Character
-    if c and not seen[c] then seen[c] = true; list[#list + 1] = c end
-  end
-  return list
-end
-
---------------------------------------------------------------------------------
--- FRIENDS: players the AI never targets or hits. The list is saved to
--- UndyingHeroAI_friends.json when the executor offers writefile/readfile.
---------------------------------------------------------------------------------
-local FRIENDS_FILE = "UndyingHeroAI_friends.json"
-local robloxFriend = {}   -- [UserId] = true / false, filled in the background
-
-local function isFriend(player)
-  if not player or not Settings.ProtectFriends then return false end
-  if Settings.Friends[player.Name] then return true end
-  if Settings.RobloxFriendsAreFriends then
-    local known = robloxFriend[player.UserId]
-    if known == nil then
-      robloxFriend[player.UserId] = false          -- until the lookup answers
-      task.spawn(function()
-        local ok, yes = pcall(function() return LocalPlayer:IsFriendsWith(player.UserId) end)
-        robloxFriend[player.UserId] = ok and yes == true
-      end)
-      return false
+    for _, pl in ipairs(Players:GetPlayers()) do
+      local c = pl.Character
+      if c and not seen[c] then seen[c] = true; list[#list + 1] = c end
     end
-    return known
+    return list
   end
-  return false
-end
 
-local function friendNames()
-  local list = {}
-  for name in pairs(Settings.Friends) do list[#list + 1] = name end
-  table.sort(list)
-  return list
-end
+  ------------------------------------------------------------------------------
+  -- FRIENDS: players the AI never targets or hits. The list is saved to
+  -- UndyingHeroAI_friends.json when the executor offers writefile/readfile.
+  ------------------------------------------------------------------------------
+  local FRIENDS_FILE = "UndyingHeroAI_friends.json"
+  local robloxFriend = {}   -- [UserId] = true / false, filled in the background
 
-local function saveFriends()
-  if type(writefile) ~= "function" then return end
-  pcall(function() writefile(FRIENDS_FILE, HttpService:JSONEncode(friendNames())) end)
-end
+  local function isFriend(player)
+    if not player or not Settings.ProtectFriends then return false end
+    if Settings.Friends[player.Name] then return true end
+    if Settings.RobloxFriendsAreFriends then
+      local known = robloxFriend[player.UserId]
+      if known == nil then
+        robloxFriend[player.UserId] = false          -- until the lookup answers
+        task.spawn(function()
+          local ok, yes = pcall(function() return LocalPlayer:IsFriendsWith(player.UserId) end)
+          robloxFriend[player.UserId] = ok and yes == true
+        end)
+        return false
+      end
+      return known
+    end
+    return false
+  end
 
-local function loadFriends()
-  if type(readfile) ~= "function" or type(isfile) ~= "function" then return end
-  pcall(function()
-    if not isfile(FRIENDS_FILE) then return end
-    local list = HttpService:JSONDecode(readfile(FRIENDS_FILE))
-    if type(list) ~= "table" then return end
+  local function friendNames()
+    local list = {}
+    for name in pairs(Settings.Friends) do list[#list + 1] = name end
+    table.sort(list)
+    return list
+  end
+
+  local function saveFriends()
+    if type(writefile) ~= "function" then return end
+    pcall(function() writefile(FRIENDS_FILE, HttpService:JSONEncode(friendNames())) end)
+  end
+
+  local function loadFriends()
+    if type(readfile) ~= "function" or type(isfile) ~= "function" then return end
+    pcall(function()
+      if not isfile(FRIENDS_FILE) then return end
+      local list = HttpService:JSONDecode(readfile(FRIENDS_FILE))
+      if type(list) ~= "table" then return end
+      for _, name in ipairs(list) do
+        if type(name) == "string" and name ~= "" then Settings.Friends[name] = true end
+      end
+    end)
+  end
+  loadFriends()
+
+  local function friendsText()
+    local list = friendNames()
+    if #list == 0 then return "No friends yet. Pick a player above and press Add as friend." end
+    local rows = {}
     for _, name in ipairs(list) do
-      if type(name) == "string" and name ~= "" then Settings.Friends[name] = true end
+      local here = false
+      pcall(function() here = Players:FindFirstChild(name) ~= nil end)
+      rows[#rows + 1] = name .. (here and "  (in this server)" or "")
     end
-  end)
-end
-loadFriends()
-
-local function friendsText()
-  local list = friendNames()
-  if #list == 0 then return "No friends yet. Pick a player above and press Add as friend." end
-  local rows = {}
-  for _, name in ipairs(list) do
-    rows[#rows + 1] = name .. (Players:FindFirstChild(name) and "  (in this server)" or "")
+    return (Settings.ProtectFriends and "Protected:\n" or "Protection is OFF:\n") .. table.concat(rows, "\n")
   end
-  return (Settings.ProtectFriends and "Protected:\n" or "Protection is OFF:\n") .. table.concat(rows, "\n")
-end
 
-local function setFriend(name, on)
-  if type(name) ~= "string" or name == "" or name == LocalPlayer.Name then return end
-  Settings.Friends[name] = on and true or nil
-  saveFriends()
-  if UI.friends then pcall(function() UI.friends:SetDesc(friendsText()) end) end
-  notify("Undying Hero AI", on and (name .. " is a friend: the AI won't attack them") or (name .. " removed from friends"))
-end
-
-local function friendCurrentTarget()
-  local model = State.targetModel
-  local player = model and Players:GetPlayerFromCharacter(model)
-  if not player then
-    notify("Undying Hero AI", "No player target to friend right now")
-    return
+  local function setFriend(name, on)
+    if type(name) ~= "string" or name == "" or name == LocalPlayer.Name then return end
+    Settings.Friends[name] = on and true or nil
+    saveFriends()
+    if UI.friends then pcall(function() UI.friends:SetDesc(friendsText()) end) end
+    if Panel then Panel.refresh() end
+    notify("Undying Hero AI", on and (name .. " is a friend: the AI won't attack them") or (name .. " removed from friends"))
   end
-  setFriend(player.Name, true)
-end
 
-local function isTargetable(player)
-  if player and isFriend(player) then return false end
-  local mode = Settings.TargetMode
-  if mode == "Selected Player" then return player ~= nil and player.Name == Settings.SelectedPlayer end
-  if mode == "Players + NPCs" then return true end
-  if mode == "NPCs / Dummies Only" then return player == nil end
-  return player ~= nil
-end
+  local function friendCurrentTarget()
+    local model = State.targetModel
+    local player = model and Players:GetPlayerFromCharacter(model)
+    if not player then
+      notify("Undying Hero AI", "No player target to friend right now")
+      return
+    end
+    setFriend(player.Name, true)
+  end
 
-local function selfSnapshot(char, hum, root, t)
-  local p, v, lk = root.Position, root.AssemblyLinearVelocity, root.CFrame.LookVector
-  local rag = isRagdolled(char, hum)
-  local blocking = Input.held[Settings.Keys.Block] == true
-  local stunned = (not rag) and hum.WalkSpeed < 1 and not blocking and (t - State.lastActionT) > 1.0
-  local ult = readUlt(char)
-  local own = watchCharacter(char)
-  local acting = own.action ~= nil and own.action ~= "dash" and t < own.endT
-  return {
-    id = 0, pos = { x = p.X, y = p.Y, z = p.Z }, vel = { x = v.X, y = v.Y, z = v.Z }, look = { x = lk.X, z = lk.Z },
-    hp = hum.Health, maxHp = hum.MaxHealth, ult = ult,
-    awakened = flag(char, AWAKE_FLAGS) or State.awakenedUntil > t,
-    stunned = stunned, ragdolled = rag, busy = acting, actionAt = own.start,
-    busyKnown = Settings.ConfirmMoves and hum:FindFirstChildOfClass("Animator") ~= nil,
-    blocking = blocking, dead = hum.Health <= 0,
-  }
-end
+  local function isTargetable(player)
+    if player and isFriend(player) then return false end
+    local mode = Settings.TargetMode
+    if mode == "Selected Player" then return player ~= nil and player.Name == Settings.SelectedPlayer end
+    if mode == "Players + NPCs" then return true end
+    if mode == "NPCs / Dummies Only" then return player == nil end
+    return player ~= nil
+  end
 
-local function othersSnapshot(myChar, myRoot, t)
-  local out, byId = {}, {}
-  local maxD = brain.cfg.detectRadius * 1.2
-  for _, model in ipairs(gatherCharacters()) do
-    if model ~= myChar then
-      local hum = model:FindFirstChildOfClass("Humanoid")
-      local root = model:FindFirstChild("HumanoidRootPart")
-      if hum and root and (root.Position - myRoot.Position).Magnitude <= maxD then
-        local player = Players:GetPlayerFromCharacter(model)
-        local friendly = isFriend(player)
-        local info = watchCharacter(model)
-        local p, v, lk = root.Position, root.AssemblyLinearVelocity, root.CFrame.LookVector
-        local acting = info.action ~= nil and t < info.endT
-        local action = nil
-        if acting then action = info.action end
-        local attacking = acting and ATTACK_RT[info.action] == true
-        local o = {
-          id = idFor(model), name = player and player.Name or model.Name,
-          class = player and ("player:" .. player.Name) or model.Name,
-          isPlayer = player ~= nil, friendly = friendly, targetable = (not friendly) and isTargetable(player),
-          pos = { x = p.X, y = p.Y, z = p.Z }, vel = { x = v.X, y = v.Y, z = v.Z }, look = { x = lk.X, z = lk.Z },
-          hp = hum.Health, maxHp = hum.MaxHealth, dead = hum.Health <= 0,
-          action = action, attacking = attacking,
-          attackKind = attacking and (info.kind or "melee") or nil,
-          attackRange = attacking and info.range or nil,
-          blocking = action == "block" or flag(model, BLOCK_FLAGS),
-          countering = action == "counter" or flag(model, COUNTER_FLAGS),
-          ragdolled = isRagdolled(model, hum),
-        }
-        if Settings.WallScan and model == State.targetModel then
-          local dir, dist = wallInfo(model, root)
-          if dir then
-            o.wallDir = { x = dir.X, z = dir.Z }
-            o.wallDist = dist
+  local function selfSnapshot(char, hum, root, t)
+    local p, v, lk = root.Position, root.AssemblyLinearVelocity, root.CFrame.LookVector
+    local rag = isRagdolled(char, hum)
+    State.selfRagdolled = rag
+    local blocking = Input.held[Settings.Keys.Block] == true
+    local stunned = (not rag) and hum.WalkSpeed < 1 and not blocking and (t - State.lastActionT) > 1.0
+    local ult = readUlt(char)
+    local own = watchCharacter(char)
+    local acting = own.action ~= nil and own.action ~= "dash" and t < own.endT
+    if not finite(v.X) or not finite(v.Z) then v = Vector3.new(0, 0, 0) end
+    return {
+      id = 0, pos = { x = p.X, y = p.Y, z = p.Z }, vel = { x = v.X, y = v.Y, z = v.Z }, look = { x = lk.X, z = lk.Z },
+      hp = hum.Health, maxHp = math.max(hum.MaxHealth, 1), ult = ult,
+      awakened = flag(char, AWAKE_FLAGS) or State.awakenedUntil > t,
+      stunned = stunned, ragdolled = rag, busy = acting, actionAt = own.start,
+      busyKnown = Settings.ConfirmMoves and own.hooked == true,
+      blocking = blocking, dead = hum.Health <= 0,
+    }
+  end
+
+  local function othersSnapshot(myChar, myRoot, t)
+    local out, byId = {}, {}
+    local maxD = brain.cfg.detectRadius * 1.2
+    for _, model in ipairs(gatherCharacters()) do
+      if model ~= myChar then
+        local hum = model:FindFirstChildOfClass("Humanoid")
+        local root = model:FindFirstChild("HumanoidRootPart")
+        local p = root and root.Position
+        if hum and root and finite(p.X) and finite(p.Y) and finite(p.Z)
+           and (p - myRoot.Position).Magnitude <= maxD then
+          local player = Players:GetPlayerFromCharacter(model)
+          local friendly = isFriend(player)
+          local info = watchCharacter(model)
+          local v, lk = root.AssemblyLinearVelocity, root.CFrame.LookVector
+          if not finite(v.X) or not finite(v.Y) or not finite(v.Z) then v = Vector3.new(0, 0, 0) end
+          local acting = info.action ~= nil and t < info.endT
+          local action = nil
+          if acting then action = info.action end
+          local attacking = acting and ATTACK_RT[info.action] == true
+          local o = {
+            id = idFor(model), name = player and player.Name or model.Name,
+            class = player and ("player:" .. player.Name) or model.Name,
+            isPlayer = player ~= nil, friendly = friendly, targetable = (not friendly) and isTargetable(player),
+            pos = { x = p.X, y = p.Y, z = p.Z }, vel = { x = v.X, y = v.Y, z = v.Z }, look = { x = lk.X, z = lk.Z },
+            hp = hum.Health, maxHp = math.max(hum.MaxHealth, 1), dead = hum.Health <= 0,
+            action = action, attacking = attacking,
+            attackKind = attacking and (info.kind or "melee") or nil,
+            attackRange = attacking and info.range or nil,
+            blocking = action == "block" or flag(model, BLOCK_FLAGS),
+            countering = action == "counter" or flag(model, COUNTER_FLAGS),
+            ragdolled = isRagdolled(model, hum),
+          }
+          if Settings.WallScan and model == State.targetModel then
+            local dir, dist = wallInfo(model, root)
+            if dir then
+              o.wallDir = { x = dir.X, z = dir.Z }
+              o.wallDist = dist
+            end
           end
+          out[#out + 1] = o
+          byId[o.id] = model
         end
-        out[#out + 1] = o
-        byId[o.id] = model
+      end
+    end
+    return out, byId
+  end
+
+  ------------------------------------------------------------------------------
+  -- OUTPUT: movement, facing, camera, actions
+  ------------------------------------------------------------------------------
+  local function restoreAutoRotate(hum)
+    if State.savedAutoRotate ~= nil and hum then
+      pcall(function() hum.AutoRotate = State.savedAutoRotate end)
+      State.savedAutoRotate = nil
+    end
+  end
+
+  local function restoreCamera()
+    local cam = workspace.CurrentCamera
+    if cam and State.prevCamType ~= nil then
+      cam.CameraType = State.prevCamType
+      State.prevCamType = nil
+    end
+  end
+
+  local function applyMovement(it, hum)
+    local mx, mz = it.move.x, it.move.z
+    if State.dashHold then mx, mz = State.dashHold.x, State.dashHold.z end
+    if not finite(mx) or not finite(mz) then mx, mz = 0, 0 end
+    local K = Settings.Keys
+    if Settings.MovementMethod == "WASD Keys" then
+      local cam = workspace.CurrentCamera
+      local fwd, right = 0, 0
+      if cam then
+        local lv = cam.CFrame.LookVector
+        local fx, fz = lv.X, lv.Z
+        local l = math.sqrt(fx * fx + fz * fz)
+        if l > 1e-3 then
+          fx, fz = fx / l, fz / l
+          fwd = mx * fx + mz * fz
+          right = -fz * mx + fx * mz
+        end
+      end
+      if fwd > 0.35 then Input.down(K.Forward) else Input.up(K.Forward) end
+      if fwd < -0.35 then Input.down(K.Back) else Input.up(K.Back) end
+      if right > 0.35 then Input.down(K.Right) else Input.up(K.Right) end
+      if right < -0.35 then Input.down(K.Left) else Input.up(K.Left) end
+    else
+      hum:Move(Vector3.new(mx, 0, mz), false)
+    end
+    if it.jump then hum.Jump = true end
+  end
+
+  local function applyFacing(it, hum, root)
+    local la = it.lookAt
+    local canTurn = it.face and la and finite(la.x) and finite(la.z) and hum.Health > 0
+      and not State.selfRagdolled and not hum.Sit and not hum.PlatformStand
+    if canTurn then
+      if State.savedAutoRotate == nil then State.savedAutoRotate = hum.AutoRotate end
+      hum.AutoRotate = false
+      local p = root.Position
+      local goal = Vector3.new(la.x, p.Y, la.z)
+      if (goal - p).Magnitude > 0.5 then root.CFrame = CFrame.lookAt(p, goal) end
+    else
+      restoreAutoRotate(hum)
+    end
+  end
+
+  local function doDash(dir, hum, root)
+    local K = Settings.Keys
+    local lk = root.CFrame.LookVector
+    local fx, fz = lk.X, lk.Z
+    local wx, wz = fx, fz
+    local key = K.Forward
+    if dir == "back" then wx, wz, key = -fx, -fz, K.Back
+    elseif dir == "right" then wx, wz, key = -fz, fx, K.Right
+    elseif dir == "left" then wx, wz, key = fz, -fx, K.Left end
+    State.dashHold = { x = wx, z = wz, untilT = now() + 0.18 }
+    local heldBefore = Input.held[key]
+    -- hold the direction so the game reads it, then tap Q
+    Input.down(key)
+    hum:Move(Vector3.new(wx, 0, wz), false)
+    task.delay(0.03, function()
+      Input.tap(K.Dash, 0.06)
+      task.delay(0.12, function()
+        if not heldBefore and Settings.MovementMethod ~= "WASD Keys" then Input.up(key) end
+      end)
+    end)
+  end
+
+  local function fireActions(it, char, hum, root, t)
+    local K = Settings.Keys
+    if it.block then Input.down(K.Block) else Input.up(K.Block) end
+    if it.evasive then
+      Input.tap(K.Dash, 0.06)
+      State.lastActionT = t
+    end
+    if it.dash then
+      doDash(it.dash, hum, root)
+      State.lastActionT = t
+    end
+    if it.skill and K.Skills[it.skill] then
+      Input.tap(K.Skills[it.skill], 0.06)
+      State.lastActionT = t
+      State.lastBigMove = t
+    end
+    if it.ult then
+      local bar = readUlt(char)
+      Input.tap(K.Ult, 0.08)
+      State.lastActionT = t
+      State.lastBigMove = t
+      if bar and bar >= 100 then State.awakenedUntil = t + (brain.kit.awakenDuration or 50) end
+    end
+    if it.m1 and not it.block then
+      Input.click()
+      State.lastActionT = t
+    end
+  end
+
+  -- Experimental: cinematic side-on framing of both fighters, cuts on big moves.
+  local function directorCam(cam, root, it, dt)
+    if cam.CameraType ~= Enum.CameraType.Scriptable then
+      State.prevCamType = cam.CameraType
+      cam.CameraType = Enum.CameraType.Scriptable
+    end
+    local t = now()
+    if t >= State.directorFlipAt or (t - State.lastBigMove) < 0.05 then
+      State.directorSide = -State.directorSide
+      State.directorFlipAt = t + 7 + math.random() * 5
+      State.lastBigMove = -10
+    end
+    local a = root.Position
+    local b = Vector3.new(it.lookAt.x, it.lookAt.y or a.Y, it.lookAt.z)
+    local sep = b - a
+    local d = math.max(sep.Magnitude, 4)
+    local side = Vector3.new(-sep.Z, 0, sep.X)
+    if side.Magnitude < 1e-3 then side = Vector3.new(1, 0, 0) end
+    side = side.Unit * State.directorSide
+    local mid = (a + b) * 0.5
+    local goal = CFrame.lookAt(mid + side * (10 + d * 0.9) + Vector3.new(0, 4 + d * 0.15, 0), mid + Vector3.new(0, 1.5, 0))
+    cam.CFrame = cam.CFrame:Lerp(goal, 1 - (0.04 ^ dt))
+  end
+
+  local function cameraStep(dt)
+    if not State.enabled then return end
+    local it = State.intent
+    local cam = workspace.CurrentCamera
+    if not it or not cam then return end
+    local _, _, root = getChar()
+    if not root then return end
+    local la = it.lookAt
+    local okAim = la ~= nil and finite(la.x) and finite(la.z) and finite(la.y or 0)
+    if Settings.DirectorCam and okAim then
+      directorCam(cam, root, it, dt)
+      return
+    end
+    restoreCamera()
+    if it.camLock and okAim then
+      local aim = Vector3.new(la.x, (la.y or root.Position.Y) + Settings.CameraHeight, la.z)
+      local from = cam.CFrame.Position
+      if (aim - from).Magnitude > 0.5 then
+        local goal = CFrame.lookAt(from, aim)
+        local keep = math.clamp(Settings.CameraSmoothing, 0, 0.95)
+        cam.CFrame = cam.CFrame:Lerp(goal, 1 - keep ^ (dt * 60))
       end
     end
   end
-  return out, byId
-end
 
---------------------------------------------------------------------------------
--- OUTPUT: movement, facing, camera, actions
---------------------------------------------------------------------------------
-local function restoreAutoRotate(hum)
-  if State.savedAutoRotate ~= nil and hum then
-    hum.AutoRotate = State.savedAutoRotate
-    State.savedAutoRotate = nil
-  end
-end
-
-local function restoreCamera()
-  local cam = workspace.CurrentCamera
-  if cam and State.prevCamType ~= nil then
-    cam.CameraType = State.prevCamType
-    State.prevCamType = nil
-  end
-end
-
-local function applyMovement(it, hum)
-  local mx, mz = it.move.x, it.move.z
-  if State.dashHold then mx, mz = State.dashHold.x, State.dashHold.z end
-  local K = Settings.Keys
-  if Settings.MovementMethod == "WASD Keys" then
-    local cam = workspace.CurrentCamera
-    local lv = cam.CFrame.LookVector
-    local fx, fz = lv.X, lv.Z
-    local l = math.sqrt(fx * fx + fz * fz)
-    local fwd, right = 0, 0
-    if l > 1e-3 then
-      fx, fz = fx / l, fz / l
-      fwd = mx * fx + mz * fz
-      right = -fz * mx + fx * mz
+  -- A fresh Highlight per target, kept outside the target's model, so a target
+  -- that dies and despawns can't leave a destroyed Highlight behind.
+  local function updateHighlight(model)
+    local want = Settings.HighlightTarget and model ~= nil and model.Parent ~= nil
+    if not want then
+      if State.highlight then pcall(function() State.highlight:Destroy() end) end
+      State.highlight, State.highlightFor = nil, nil
+      return
     end
-    if fwd > 0.35 then Input.down(K.Forward) else Input.up(K.Forward) end
-    if fwd < -0.35 then Input.down(K.Back) else Input.up(K.Back) end
-    if right > 0.35 then Input.down(K.Right) else Input.up(K.Right) end
-    if right < -0.35 then Input.down(K.Left) else Input.up(K.Left) end
-  else
-    hum:Move(Vector3.new(mx, 0, mz), false)
+    if State.highlight and State.highlightFor == model and State.highlight.Parent ~= nil then return end
+    if State.highlight then pcall(function() State.highlight:Destroy() end) end
+    local h = mk("Highlight", { Name = "UndyingHeroAI_Target", FillColor = Color3.fromRGB(255, 60, 60),
+      FillTransparency = 0.75, OutlineColor = Color3.fromRGB(255, 220, 80), OutlineTransparency = 0,
+      DepthMode = Enum.HighlightDepthMode.AlwaysOnTop })
+    h.Adornee = model
+    local placed = pcall(function() h.Parent = game:GetService("CoreGui") end)
+    if not placed then pcall(function() h.Parent = model end) end
+    State.highlight, State.highlightFor = h, model
   end
-  if it.jump then hum.Jump = true end
-end
 
-local function applyFacing(it, hum, root)
-  if it.face and it.lookAt then
-    if State.savedAutoRotate == nil then State.savedAutoRotate = hum.AutoRotate end
-    hum.AutoRotate = false
-    local p = root.Position
-    local goal = Vector3.new(it.lookAt.x, p.Y, it.lookAt.z)
-    if (goal - p).Magnitude > 0.5 then root.CFrame = CFrame.lookAt(p, goal) end
-  else
-    restoreAutoRotate(hum)
+  local function updateOverlay(char, it)
+    if not Settings.Overlay or not State.enabled then
+      if State.overlay then pcall(function() State.overlay.Enabled = false end) end
+      return
+    end
+    local head = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+    if not head then return end
+    if not State.overlay or State.overlay.Parent ~= head then
+      if State.overlay then pcall(function() State.overlay:Destroy() end) end
+      local bb = mk("BillboardGui", { Name = "UndyingHeroAI_Overlay", Size = UDim2.fromOffset(280, 48),
+        StudsOffset = Vector3.new(0, 3.4, 0), AlwaysOnTop = true })
+      local tl = mk("TextLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+        TextColor3 = Color3.fromRGB(255, 235, 120), TextStrokeTransparency = 0.3, TextScaled = true,
+        Font = Enum.Font.GothamBold, Text = "" }, bb)
+      bb.Parent = head
+      State.overlay, State.overlayLabel = bb, tl
+    end
+    State.overlay.Enabled = true
+    if it then State.overlayLabel.Text = "AI: " .. tostring(it.state) .. "\n" .. tostring(it.reason or "") end
   end
-end
 
-local function doDash(dir, hum, root)
-  local K = Settings.Keys
-  local lk = root.CFrame.LookVector
-  local fx, fz = lk.X, lk.Z
-  local wx, wz = fx, fz
-  local key = K.Forward
-  if dir == "back" then wx, wz, key = -fx, -fz, K.Back
-  elseif dir == "right" then wx, wz, key = -fz, fx, K.Right
-  elseif dir == "left" then wx, wz, key = fz, -fx, K.Left end
-  State.dashHold = { x = wx, z = wz, untilT = now() + 0.18 }
-  local heldBefore = Input.held[key]
-  -- hold the direction so the game reads it, then tap Q
-  Input.down(key)
-  hum:Move(Vector3.new(wx, 0, wz), false)
-  task.delay(0.03, function()
-    Input.tap(K.Dash, 0.06)
-    task.delay(0.12, function()
-      if not heldBefore and Settings.MovementMethod ~= "WASD Keys" then Input.up(key) end
-    end)
-  end)
-end
-
-local function fireActions(it, char, hum, root, t)
-  local K = Settings.Keys
-  if it.block then Input.down(K.Block) else Input.up(K.Block) end
-  if it.evasive then
-    Input.tap(K.Dash, 0.06)
-    State.lastActionT = t
-  end
-  if it.dash then
-    doDash(it.dash, hum, root)
-    State.lastActionT = t
-  end
-  if it.skill and K.Skills[it.skill] then
-    Input.tap(K.Skills[it.skill], 0.06)
-    State.lastActionT = t
-    State.lastBigMove = t
-  end
-  if it.ult then
-    local bar = readUlt(char)
-    Input.tap(K.Ult, 0.08)
-    State.lastActionT = t
-    State.lastBigMove = t
-    if bar and bar >= 100 then State.awakenedUntil = t + (brain.kit.awakenDuration or 50) end
-  end
-  if it.m1 and not it.block then
-    Input.click()
-    State.lastActionT = t
-  end
-end
-
--- Experimental: cinematic side-on framing of both fighters, cuts on big moves.
-local function directorCam(cam, root, it, dt)
-  if cam.CameraType ~= Enum.CameraType.Scriptable then
-    State.prevCamType = cam.CameraType
-    cam.CameraType = Enum.CameraType.Scriptable
-  end
-  local t = now()
-  if t >= State.directorFlipAt or (t - State.lastBigMove) < 0.05 then
-    State.directorSide = -State.directorSide
-    State.directorFlipAt = t + 7 + math.random() * 5
-    State.lastBigMove = -10
-  end
-  local a = root.Position
-  local b = Vector3.new(it.lookAt.x, it.lookAt.y, it.lookAt.z)
-  local sep = b - a
-  local d = math.max(sep.Magnitude, 4)
-  local side = Vector3.new(-sep.Z, 0, sep.X)
-  if side.Magnitude < 1e-3 then side = Vector3.new(1, 0, 0) end
-  side = side.Unit * State.directorSide
-  local mid = (a + b) * 0.5
-  local goal = CFrame.lookAt(mid + side * (10 + d * 0.9) + Vector3.new(0, 4 + d * 0.15, 0), mid + Vector3.new(0, 1.5, 0))
-  cam.CFrame = cam.CFrame:Lerp(goal, 1 - (0.04 ^ dt))
-end
-
-local function cameraStep(dt)
-  if not State.enabled then return end
-  local it = State.intent
-  local cam = workspace.CurrentCamera
-  if not it or not cam then return end
-  local _, _, root = getChar()
-  if not root then return end
-  if Settings.DirectorCam and it.lookAt then
-    directorCam(cam, root, it, dt)
-    return
-  end
-  restoreCamera()
-  if it.camLock and it.lookAt then
-    local aim = Vector3.new(it.lookAt.x, it.lookAt.y + Settings.CameraHeight, it.lookAt.z)
-    local goal = CFrame.lookAt(cam.CFrame.Position, aim)
-    local keep = math.clamp(Settings.CameraSmoothing, 0, 0.95)
-    cam.CFrame = cam.CFrame:Lerp(goal, 1 - keep ^ (dt * 60))
-  end
-end
-
-local function updateHighlight(model)
-  if not Settings.HighlightTarget or not model then
-    if State.highlight then pcall(function() State.highlight.Adornee = nil; State.highlight.Parent = nil end) end
-    return
-  end
-  if not State.highlight then
-    local h = Instance.new("Highlight")
-    h.Name = "UndyingHeroAI_Target"
-    h.FillColor = Color3.fromRGB(255, 60, 60)
-    h.FillTransparency = 0.75
-    h.OutlineColor = Color3.fromRGB(255, 220, 80)
-    h.OutlineTransparency = 0
-    pcall(function() h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop end)
-    State.highlight = h
-  end
-  if State.highlight.Adornee ~= model then
-    State.highlight.Adornee = model
-    State.highlight.Parent = model
-  end
-end
-
-local function updateOverlay(char, it)
-  if not Settings.Overlay or not State.enabled then
-    if State.overlay then State.overlay.Enabled = false end
-    return
-  end
-  local head = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
-  if not head then return end
-  if not State.overlay or State.overlay.Parent ~= head then
-    if State.overlay then pcall(function() State.overlay:Destroy() end) end
-    local bb = Instance.new("BillboardGui")
-    bb.Name = "UndyingHeroAI_Overlay"
-    bb.Size = UDim2.fromOffset(280, 48)
-    bb.StudsOffset = Vector3.new(0, 3.4, 0)
-    bb.AlwaysOnTop = true
-    local tl = Instance.new("TextLabel")
-    tl.Size = UDim2.fromScale(1, 1)
-    tl.BackgroundTransparency = 1
-    tl.TextColor3 = Color3.fromRGB(255, 235, 120)
-    tl.TextStrokeTransparency = 0.3
-    tl.TextScaled = true
-    pcall(function() tl.Font = Enum.Font.GothamBold end)
-    tl.Text = ""
-    tl.Parent = bb
-    bb.Parent = head
-    State.overlay, State.overlayLabel = bb, tl
-  end
-  State.overlay.Enabled = true
-  if it then State.overlayLabel.Text = "AI: " .. it.state .. "\n" .. (it.reason or "") end
-end
-
---------------------------------------------------------------------------------
--- MAIN LOOP
---------------------------------------------------------------------------------
-local function step(dt)
-  if not State.enabled then return end
-  local char, hum, root = getChar()
-  if not char then return end
-  local t = now()
-  if t - State.pingAt > 1 then
-    State.ping = readPing()
-    State.pingAt = t
-  end
-  if t - State.lastDecision >= 1 / Settings.BrainHz then
-    State.lastDecision = t
-    local others, byId = othersSnapshot(char, root, t)
-    local snap = {
-      t = t, ping = State.ping,
-      self = selfSnapshot(char, hum, root, t),
-      others = others,
-      projectiles = scanProjectiles(root.Position),
-    }
-    local ok, it = pcall(brain.update, brain, snap, dt)
-    if ok and it then
-      State.intent = it
-      State.targetModel = it.targetId and byId[it.targetId] or nil
-      fireActions(it, char, hum, root, t)
-      updateHighlight(State.targetModel)
-      updateOverlay(char, it)
-    else
-      State.errors = State.errors + 1
-      State.lastError = tostring(it)
-      if State.errors % 30 == 1 then warn("[UndyingHeroAI] brain error: " .. tostring(it)) end
+  ------------------------------------------------------------------------------
+  -- MAIN LOOP
+  ------------------------------------------------------------------------------
+  local function step(dt)
+    if not State.enabled then return end
+    local char, hum, root = getChar()
+    if not char then return end
+    local t = now()
+    if t - State.pingAt > 1 then
+      State.ping = readPing()
+      State.pingAt = t
+    end
+    if t - State.lastDecision >= 1 / math.max(Settings.BrainHz, 5) then
+      State.lastDecision = t
+      local others, byId = othersSnapshot(char, root, t)
+      local snap = {
+        t = t, ping = State.ping,
+        self = selfSnapshot(char, hum, root, t),
+        others = others,
+        projectiles = scanProjectiles(root.Position),
+      }
+      local ok, it = pcall(brain.update, brain, snap, dt)
+      if ok and it then
+        State.intent = it
+        State.targetModel = it.targetId and byId[it.targetId] or nil
+        fireActions(it, char, hum, root, t)
+        pcall(updateHighlight, State.targetModel)
+        pcall(updateOverlay, char, it)
+      else
+        State.errors = State.errors + 1
+        State.lastError = tostring(it)
+        if State.errors % 30 == 1 then warn("[UndyingHeroAI] brain error: " .. tostring(it)) end
+      end
+    end
+    local it = State.intent
+    if it then
+      if State.dashHold and t > State.dashHold.untilT then State.dashHold = nil end
+      applyMovement(it, hum)
+      applyFacing(it, hum, root)
     end
   end
-  local it = State.intent
-  if it then
-    if State.dashHold and t > State.dashHold.untilT then State.dashHold = nil end
+
+  -- Runs right after the default controls each frame, so the AI's movement
+  -- wins even when the controls module couldn't be paused.
+  local function moveStep()
+    if not State.enabled then return end
+    local it = State.intent
+    if not it then return end
+    local _, hum, root = getChar()
+    if not hum then return end
     applyMovement(it, hum)
     applyFacing(it, hum, root)
   end
-end
 
-local function setEnabled(on)
-  on = on and true or false
-  if on == State.enabled then return end
-  State.enabled = on
-  local _, hum = getChar()
-  if on then
-    brain.route = nil
-    brain.blocking = false
-    if Settings.MovementMethod == "Humanoid:Move" then
-      setControls(false)
-      State.controlsDisabled = true
+  local function setEnabled(on)
+    on = on and true or false
+    if on == State.enabled then return end
+    State.enabled = on
+    local _, hum = getChar()
+    if on then
+      brain.route = nil
+      brain.blocking = false
+      if Settings.MovementMethod == "Humanoid:Move" then
+        setControls(false)
+        State.controlsDisabled = true
+      end
+      notify("Undying Hero AI", "AI ON  (" .. Settings.TargetMode .. ")")
+    else
+      Input.releaseAll()
+      if State.controlsDisabled then
+        setControls(true)
+        State.controlsDisabled = false
+      end
+      if hum then
+        pcall(function() hum:Move(Vector3.new(0, 0, 0), false) end)
+        restoreAutoRotate(hum)
+      end
+      pcall(restoreCamera)
+      pcall(updateHighlight, nil)
+      if State.overlay then pcall(function() State.overlay.Enabled = false end) end
+      State.intent = nil
+      State.dashHold = nil
+      State.targetModel = nil
+      notify("Undying Hero AI", "AI OFF")
     end
-    notify("Undying Hero AI", "AI ON  (" .. Settings.TargetMode .. ")")
-  else
-    Input.releaseAll()
+    if UI.enabledToggle then pcall(function() UI.enabledToggle:Set(on) end) end
+    if Panel then Panel.refresh() end
+  end
+
+  local function setFightMode(on)
+    on = on and true or false
+    if brain.cfg.fightMode == on then return end
+    brain:configure({ fightMode = on })
+    notify("Undying Hero AI", on and "Fight mode ON" or "Fight mode OFF (defend only)")
+    if UI.fightToggle then pcall(function() UI.fightToggle:Set(on) end) end
+    if Panel then Panel.refresh() end
+  end
+
+  local function setTargetMode(mode)
+    Settings.TargetMode = mode or "Nearest Player"
+    if Panel then Panel.refresh() end
+  end
+
+  -- Hotkeys come from two places (WindUI keybinds and our own listener), so a
+  -- second call for the same key within 0.25 s is ignored.
+  local keyGate = {}
+  local function gated(name, fn)
+    local t = os.clock()
+    if keyGate[name] and t - keyGate[name] < 0.25 then return end
+    keyGate[name] = t
+    fn()
+  end
+  local function toggleAI() gated("ai", function() setEnabled(not State.enabled) end) end
+  local function toggleFight() gated("fight", function() setFightMode(not brain.cfg.fightMode) end) end
+  local function friendKeyPressed() gated("friend", friendCurrentTarget) end
+
+  local function playerNames()
+    local names = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+      if p ~= LocalPlayer then names[#names + 1] = p.Name end
+    end
+    table.sort(names)
+    return names
+  end
+
+  local function copyToClipboard(text)
+    if type(setclipboard) == "function" then
+      pcall(setclipboard, text)
+      notify("Undying Hero AI", "Copied to clipboard")
+    else
+      print(text)
+      notify("Undying Hero AI", "No clipboard: printed to console (F9)")
+    end
+  end
+
+  local function statusText()
+    local it = State.intent
+    if not State.enabled then return "AI is OFF.  Press " .. Settings.ToggleKey .. " or flip the switch." end
+    if not it then return "Starting..." end
+    local d = it.debug or {}
+    local tgtName = "none"
+    if State.targetModel then tgtName = State.targetModel.Name end
+    local route = d.route
+    if type(route) ~= "string" or route == "" then route = "-" end
+    return string.format(
+      "State: %s\n%s\nTarget: %s   dist %.1f\nTactic: %s   ping %.0f ms\nP(hit) %.0f%%   route %s",
+      tostring(it.state), tostring(it.reason or ""), tgtName, tonumber(d.dist) or 0, tostring(it.tactic or "-"),
+      State.ping * 1000, (tonumber(d.pHit) or 0) * 100, route)
+  end
+
+  local function enemyText()
+    local id = brain.targetId
+    if not id then return "No target." end
+    local r = brain:enemyReport(id)
+    if not r then return "No data yet." end
+    local beat = tonumber(r.nextBeatIn) or -1
+    return string.format(
+      "Evasive ready in %.1fs\nCounter %s (%.1fs)\nDash ready in %.1fs\nP(next is attack) %.0f%%   next beat %s\nAim uncertainty %.1f",
+      tonumber(r.evasiveIn) or 0, r.hasCounter and "seen" or "not seen", tonumber(r.counterIn) or 0,
+      tonumber(r.dashIn) or 0, (tonumber(r.pAttack) or 0) * 100,
+      (beat >= 0) and string.format("%.2fs", beat) or "-", tonumber(r.uncertainty) or 0)
+  end
+
+  local function diagnosticsText()
+    local ex = "unknown"
+    pcall(function() if type(identifyexecutor) == "function" then ex = tostring((identifyexecutor())) end end)
+    local vw, vh = viewport()
+    return table.concat({
+      "Undying Hero AI v" .. Brain.VERSION,
+      "executor: " .. ex .. "   touch screen: " .. tostring(IS_TOUCH) .. "   screen: " .. math.floor(vw) .. "x" .. math.floor(vh),
+      "menu: " .. (Window and "WindUI" or ("on-screen buttons (WindUI: " .. tostring(State.windUIError) .. ")")),
+      "menu items that failed: " .. tostring(State.uiErrors),
+      "VirtualInputManager: " .. tostring(VIM ~= nil) .. "   controls module: " .. tostring(Controls and true or false),
+      "AI on: " .. tostring(State.enabled) .. "   runtime errors: " .. State.errors .. "   last: " .. tostring(State.lastError),
+      "start-up: " .. table.concat(Boot.log, " > "),
+    }, "\n")
+  end
+
+  -- Undo everything this script changed. Also used when start-up fails half way.
+  local function cleanupRuntime()
+    State.enabled = false
+    pcall(Input.releaseAll)
     if State.controlsDisabled then
-      setControls(true)
+      pcall(setControls, true)
       State.controlsDisabled = false
     end
-    if hum then
-      pcall(function() hum:Move(Vector3.new(0, 0, 0), false) end)
-      restoreAutoRotate(hum)
+    pcall(function()
+      local _, hum = getChar()
+      if hum then hum:Move(Vector3.new(0, 0, 0), false); restoreAutoRotate(hum) end
+    end)
+    pcall(restoreCamera)
+    for _, c in ipairs(State.conns) do pcall(function() c:Disconnect() end) end
+    State.conns = {}
+    pcall(function() RunService:UnbindFromRenderStep("UndyingHeroAI_Camera") end)
+    pcall(function() RunService:UnbindFromRenderStep("UndyingHeroAI_Move") end)
+    if State.highlight then pcall(function() State.highlight:Destroy() end) end
+    if State.overlay then pcall(function() State.overlay:Destroy() end) end
+    if Window then pcall(function() Window:Destroy() end) end
+    if Panel then Panel.destroy() end
+  end
+  Boot.cleanup = cleanupRuntime
+
+  ------------------------------------------------------------------------------
+  -- WINDUI MENU (two download sources; if both fail, the on-screen panel
+  -- below becomes the full menu)
+  ------------------------------------------------------------------------------
+  local WINDUI_URLS = {
+    "https://github.com/Footagesus/WindUI/releases/latest/download/main.lua",
+    "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
+  }
+
+  local function httpGet(url)
+    local ok, body = pcall(function() return game:HttpGet(url) end)
+    if ok and type(body) == "string" then return body end
+    local req = (type(request) == "function" and request) or (type(http_request) == "function" and http_request)
+      or (type(syn) == "table" and type(syn.request) == "function" and syn.request) or nil
+    if req then
+      local ok2, res = pcall(req, { Url = url, Method = "GET" })
+      if ok2 and type(res) == "table" and type(res.Body) == "string" then return res.Body end
     end
-    restoreCamera()
-    updateHighlight(nil)
-    if State.overlay then State.overlay.Enabled = false end
-    State.intent = nil
-    State.dashHold = nil
-    notify("Undying Hero AI", "AI OFF")
+    error("could not download it: " .. tostring(body), 0)
   end
-  if UI.enabledToggle then pcall(function() UI.enabledToggle:Set(on) end) end
-end
 
-local function setFightMode(on)
-  on = on and true or false
-  if brain.cfg.fightMode == on then return end
-  brain:configure({ fightMode = on })
-  notify("Undying Hero AI", on and "Fight mode ON" or "Fight mode OFF (defend only)")
-  if UI.fightToggle then pcall(function() UI.fightToggle:Set(on) end) end
-end
-
-local function playerNames()
-  local names = {}
-  for _, p in ipairs(Players:GetPlayers()) do
-    if p ~= LocalPlayer then names[#names + 1] = p.Name end
+  local function loadWindUI()
+    if genv.UndyingHeroAI_NoWindUI == true then return nil, "turned off with UndyingHeroAI_NoWindUI" end
+    if type(loadstring) ~= "function" then return nil, "this executor has no loadstring" end
+    local lastErr = "unknown"
+    for i, url in ipairs(WINDUI_URLS) do
+      bootStage("downloading the WindUI menu (" .. i .. "/" .. #WINDUI_URLS .. ")")
+      local ok, lib = pcall(function()
+        local src = httpGet(url)
+        if type(src) ~= "string" or #src < 1000 then
+          error("download failed (" .. tostring(type(src) == "string" and #src or src) .. " bytes)", 0)
+        end
+        local fn, cerr = loadstring(src)
+        if type(fn) ~= "function" then error("could not compile it: " .. tostring(cerr), 0) end
+        return fn()
+      end)
+      if ok and type(lib) == "table" and type(lib.CreateWindow) == "function" then return lib end
+      lastErr = ok and ("unexpected result: " .. type(lib)) or tostring(lib)
+      warn("[UndyingHeroAI] WindUI from " .. url .. " failed: " .. lastErr)
+    end
+    return nil, lastErr
   end
-  table.sort(names)
-  return names
-end
 
-local function copyToClipboard(text)
-  if type(setclipboard) == "function" then
-    pcall(setclipboard, text)
-    notify("Undying Hero AI", "Copied to clipboard")
-  else
-    print(text)
-    notify("Undying Hero AI", "No clipboard: printed to console (F9)")
-  end
-end
+  -- Every WindUI call goes through these: an element that fails is skipped
+  -- (and counted) instead of stopping the rest of the menu.
+  local DUMMY = setmetatable({}, { __index = function() return function() end end })
 
-local function statusText()
-  local it = State.intent
-  if not State.enabled then return "AI is OFF.  Press " .. Settings.ToggleKey .. " or flip the switch." end
-  if not it then return "Starting..." end
-  local d = it.debug or {}
-  local tgtName = "none"
-  if State.targetModel then tgtName = State.targetModel.Name end
-  return string.format(
-    "State: %s\n%s\nTarget: %s   dist %.1f\nTactic: %s   ping %.0f ms\nP(hit) %.0f%%   route %s",
-    it.state, it.reason or "", tgtName, d.dist or 0, it.tactic or "-", State.ping * 1000,
-    (d.pHit or 0) * 100, (d.route ~= "" and d.route) or "-")
-end
-
-local function enemyText()
-  local id = brain.targetId
-  if not id then return "No target." end
-  local r = brain:enemyReport(id)
-  if not r then return "No data yet." end
-  return string.format(
-    "Evasive ready in %.1fs\nCounter %s (%.1fs)\nDash ready in %.1fs\nP(next is attack) %.0f%%   next beat %s\nAim uncertainty %.1f",
-    r.evasiveIn, r.hasCounter and "seen" or "not seen", r.counterIn, r.dashIn, r.pAttack * 100,
-    (r.nextBeatIn >= 0) and string.format("%.2fs", r.nextBeatIn) or "-", r.uncertainty)
-end
-
---------------------------------------------------------------------------------
--- WINDUI PANEL
---------------------------------------------------------------------------------
-do
-  local ok, lib = pcall(function()
-    return loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
-  end)
-  if ok and type(lib) == "table" then WindUI = lib end
-end
-
-local function brainToggle(tab, title, desc, key)
-  return tab:Toggle({ Title = title, Desc = desc, Value = brain.cfg[key] and true or false,
-    Callback = function(v) brain:configure({ [key] = v and true or false }) end })
-end
-
-local function brainSlider(tab, title, desc, key, lo, hi, stepSize, scale)
-  scale = scale or 1
-  return tab:Slider({ Title = title, Desc = desc, Step = stepSize,
-    Value = { Min = lo, Max = hi, Default = math.floor(brain.cfg[key] * scale + 0.5) },
-    Callback = function(v) brain:configure({ [key] = (tonumber(v) or 0) / scale }) end })
-end
-
-local function buildUI()
-  Window = WindUI:CreateWindow({
-    Title = "Undying Hero AI",
-    Icon = "bot",
-    Author = "AI vs Players  |  v" .. Brain.VERSION,
-    Folder = "UndyingHeroAI",
-    Size = UDim2.fromOffset(600, 480),
-    Theme = "Dark",
-    Transparent = true,
-    SideBarWidth = 190,
-  })
-  pcall(function() Window:SetToggleKey(Enum.KeyCode.RightShift) end)
-  pcall(function()
-    Window:EditOpenButton({ Title = "Undying Hero AI", Icon = "bot", CornerRadius = UDim.new(0, 12),
-                            StrokeThickness = 2, Draggable = true })
-  end)
-
-  -- MAIN
-  local Main = Window:Tab({ Title = "Main", Icon = "bot" })
-  UI.status = Main:Paragraph({ Title = "Status", Desc = statusText() })
-  UI.enabledToggle = Main:Toggle({ Title = "AI Enabled", Desc = "Master switch: camera, movement and key presses",
-    Value = false, Callback = function(v) setEnabled(v) end })
-  Main:Keybind({ Title = "AI on/off key", Desc = "Press to switch the AI on or off", Value = Settings.ToggleKey,
-    Callback = function() setEnabled(not State.enabled) end })
-  UI.fightToggle = Main:Toggle({ Title = "Fight Mode", Desc = "Lock onto a target and fight it. Off = defend only",
-    Value = brain.cfg.fightMode, Callback = function(v) setFightMode(v) end })
-  Main:Keybind({ Title = "Fight mode key", Desc = "Press to switch fight mode", Value = Settings.FightKey,
-    Callback = function() setFightMode(not brain.cfg.fightMode) end })
-  Main:Dropdown({ Title = "Target Mode", Values = TARGET_MODES, Value = Settings.TargetMode,
-    Callback = function(v)
-      if type(v) == "table" then v = v[1] or v.Title end
-      Settings.TargetMode = v or "Nearest Player"
-    end })
-  Main:Button({ Title = "Panic: stop everything", Desc = "Releases every key and turns the AI off",
-    Callback = function() setEnabled(false) end })
-
-  -- COMBAT
-  local Combat = Window:Tab({ Title = "Combat", Icon = "swords" })
-  Combat:Section({ Title = "Defense" })
-  brainToggle(Combat, "Auto Block", "Hold F when an attack is coming", "autoBlock")
-  brainToggle(Combat, "Auto Counter (Crossfire)", "Use move 4 to counter melee", "autoCounter")
-  brainToggle(Combat, "Auto Dash / Evade", "Side dash out of projectiles and grabs", "autoDash")
-  brainToggle(Combat, "Auto Evasive", "Q out of ragdoll when it matters", "autoEvasive")
-  Combat:Section({ Title = "Offense" })
-  brainToggle(Combat, "Use Moves (1-4)", "Grave Maker, Blast Breaker, Point Blank, Crossfire", "useSkills")
-  brainToggle(Combat, "Use Awakening (G)", "Activate Unkillable when the bar is full", "useUltimate")
-  brainToggle(Combat, "Combo Techs", "Twisted dash and Grave Maker loop", "useTechs")
-  brainToggle(Combat, "Probe G when the bar can't be read", "Try G every few seconds in combat", "ultBlind")
-  Combat:Section({ Title = "Personality" })
-  brainSlider(Combat, "Aggression %", "How often it commits", "aggression", 0, 100, 1, 100)
-  brainSlider(Combat, "Reaction time (ms)", "Delay before it reacts to an attack", "reactionTime", 0, 500, 10, 1000)
-  brainSlider(Combat, "Notice chance %", "Chance to see each attack (lower = beatable)", "reactChance", 40, 100, 1, 100)
-  brainSlider(Combat, "Retreat at HP %", "Kite and poke below this health", "retreatHp", 0, 60, 1, 100)
-  brainSlider(Combat, "Engage radius", "Fight mode chases targets inside this", "engageRadius", 10, 400, 5, 1)
-  brainSlider(Combat, "Detect radius", "Players inside this count as nearby", "detectRadius", 20, 500, 5, 1)
-
-  -- EXPERIMENTAL
-  local Exp = Window:Tab({ Title = "Experimental", Icon = "flask-conical" })
-  Exp:Paragraph({ Title = "Experimental systems",
-    Desc = "Each one can be switched off to compare. They learn during the fight: the longer it fights you, the better it reads you." })
-  brainToggle(Exp, "Ping-compensated prediction", "Aim where their hitbox will be when the move lands (ping + velocity + accel + dash model)", "expPrediction")
-  brainSlider(Exp, "Extra lead (ms)", "Added to ping for Roblox interpolation", "extraLead", 0, 250, 5, 1000)
-  brainToggle(Exp, "Hit-probability gate", "Only spend long cooldowns when P(hit) is high", "expHitGate")
-  brainSlider(Exp, "Gate threshold %", "Minimum P(hit) to commit", "hitGate", 10, 95, 1, 100)
-  brainToggle(Exp, "Enemy model", "Reads their actions, tracks their dash/evasive/counter cooldowns, baits counters, dumps combos when evasive is down", "expEnemyModel")
-  brainToggle(Exp, "Anticipation", "Predicts their next action and attack rhythm, pre-blocks the beat", "expAnticipation")
-  brainToggle(Exp, "Tactic learner", "UCB1 bandit learns which tactic works on each opponent", "expBandit")
-  brainSlider(Exp, "Exploration", "How much the learner experiments", "banditC", 0, 200, 5, 100)
-  brainToggle(Exp, "Danger-field navigation", "Samples 17 moves and avoids predicted hit zones", "expDangerField")
-  brainToggle(Exp, "Wall-combo routing", "Positions so knockback pins them into walls", "expWallRouting")
-  brainToggle(Exp, "Undying insurance", "Holds the awakening until HP is low (or a boss shows up) so the death-awakening revive is ready", "expUndyingInsurance")
-  brainToggle(Exp, "Meat-shield positioning", "TSB is free-for-all: keeps its target between itself and the others so their shots hit each other", "expMeatShield")
-  brainToggle(Exp, "Time-to-kill targeting", "Focuses the target it can kill fastest relative to its threat", "expTTKTargeting")
-  Exp:Toggle({ Title = "Move confirmation", Desc = "Watches its own animations; a key press that never became a move (eaten by stun or lag) gets its cooldown refunded instead of idling",
-    Value = Settings.ConfirmMoves, Callback = function(v) Settings.ConfirmMoves = v and true or false end })
-  Exp:Toggle({ Title = "Director camera", Desc = "Cinematic side-on framing for recording", Value = Settings.DirectorCam,
-    Callback = function(v) Settings.DirectorCam = v and true or false; if not v then restoreCamera() end end })
-  Exp:Button({ Title = "Forget learned data", Desc = "Reset enemy models and tactic stats",
-    Callback = function() brain:forget(); notify("Undying Hero AI", "Learned data cleared") end })
-
-  -- CAMERA & MOVEMENT
-  local Cam = Window:Tab({ Title = "Camera & Movement", Icon = "camera" })
-  brainToggle(Cam, "Camera Lock", "Keep the camera on the target", "cameraLock")
-  brainToggle(Cam, "Face Target", "Turn the character to face the target", "faceTarget")
-  brainToggle(Cam, "Strafe", "Circle the target instead of walking straight in", "strafe")
-  Cam:Slider({ Title = "Camera smoothing %", Step = 1, Value = { Min = 0, Max = 95, Default = math.floor(Settings.CameraSmoothing * 100) },
-    Callback = function(v) Settings.CameraSmoothing = (tonumber(v) or 0) / 100 end })
-  Cam:Slider({ Title = "Aim height", Step = 0.5, Value = { Min = 0, Max = 6, Default = Settings.CameraHeight },
-    Callback = function(v) Settings.CameraHeight = tonumber(v) or 0 end })
-  Cam:Dropdown({ Title = "Movement method", Values = { "Humanoid:Move", "WASD Keys" }, Value = Settings.MovementMethod,
-    Callback = function(v)
-      if type(v) == "table" then v = v[1] or v.Title end
-      Settings.MovementMethod = v or "Humanoid:Move"
-      Input.releaseAll()
-      if State.enabled then
-        setControls(Settings.MovementMethod ~= "Humanoid:Move")
-        State.controlsDisabled = Settings.MovementMethod == "Humanoid:Move"
+  local function safeTab(tab)
+    if tab == DUMMY then return DUMMY end
+    return setmetatable({}, { __index = function(_, method)
+      return function(_, cfg)
+        local f = tab[method]
+        if type(f) ~= "function" then return DUMMY end
+        local ok, el = pcall(f, tab, cfg)
+        if ok then
+          State.uiMade = State.uiMade + 1
+          if el == nil then return DUMMY end
+          return el
+        end
+        State.uiErrors = State.uiErrors + 1
+        warn("[UndyingHeroAI] menu item failed (" .. tostring(method) .. " " .. tostring(cfg and cfg.Title) .. "): " .. tostring(el))
+        return DUMMY
       end
     end })
-  Cam:Slider({ Title = "Brain rate (Hz)", Step = 1, Value = { Min = 10, Max = 60, Default = Settings.BrainHz },
-    Callback = function(v) Settings.BrainHz = math.max(5, tonumber(v) or 30) end })
-
-  -- TARGETS
-  local Targets = Window:Tab({ Title = "Targets", Icon = "crosshair" })
-  UI.playerDropdown = Targets:Dropdown({ Title = "Selected player", Desc = "Used by the 'Selected Player' target mode",
-    Values = playerNames(), AllowNone = true,
-    Callback = function(v)
-      if type(v) == "table" then v = v[1] or v.Title end
-      Settings.SelectedPlayer = v
-    end })
-  Targets:Button({ Title = "Refresh player list",
-    Callback = function() pcall(function() UI.playerDropdown:Refresh(playerNames()) end) end })
-  Targets:Toggle({ Title = "Highlight target", Value = Settings.HighlightTarget,
-    Callback = function(v) Settings.HighlightTarget = v and true or false; if not v then updateHighlight(nil) end end })
-  UI.nearby = Targets:Paragraph({ Title = "Nearby", Desc = "-" })
-
-  -- FRIENDS
-  local Friends = Window:Tab({ Title = "Friends", Icon = "users" })
-  Friends:Paragraph({ Title = "Friends are safe",
-    Desc = "The AI never targets or locks onto a friend, and holds any M1, move or Awakening that would hit a friend standing near its target." })
-  Friends:Toggle({ Title = "Never attack friends", Desc = "Off = friends are treated like everyone else",
-    Value = Settings.ProtectFriends, Callback = function(v)
-      Settings.ProtectFriends = v and true or false
-      if UI.friends then pcall(function() UI.friends:SetDesc(friendsText()) end) end
-    end })
-  UI.friendPick = Friends:Dropdown({ Title = "Player", Desc = "Someone in this server", Values = playerNames(), AllowNone = true,
-    Callback = function(v)
-      if type(v) == "table" then v = v[1] or v.Title end
-      Settings.FriendPick = v
-    end })
-  Friends:Button({ Title = "Add as friend", Callback = function()
-    if Settings.FriendPick then setFriend(Settings.FriendPick, true) else notify("Undying Hero AI", "Pick a player first") end
-  end })
-  Friends:Button({ Title = "Remove from friends", Callback = function()
-    if Settings.FriendPick then setFriend(Settings.FriendPick, false) else notify("Undying Hero AI", "Pick a player first") end
-  end })
-  Friends:Button({ Title = "Friend my current target", Desc = "Whoever the AI is locked onto right now",
-    Callback = friendCurrentTarget })
-  Friends:Keybind({ Title = "Friend-target key", Desc = "Press to friend whoever the AI is locked onto",
-    Value = Settings.FriendKey, Callback = friendCurrentTarget })
-  Friends:Toggle({ Title = "My Roblox friends count as friends", Desc = "Checks each player against your Roblox friends list",
-    Value = Settings.RobloxFriendsAreFriends, Callback = function(v) Settings.RobloxFriendsAreFriends = v and true or false end })
-  Friends:Button({ Title = "Clear all friends", Callback = function()
-    Settings.Friends = {}
-    saveFriends()
-    if UI.friends then pcall(function() UI.friends:SetDesc(friendsText()) end) end
-    notify("Undying Hero AI", "Friends list cleared")
-  end })
-  UI.friends = Friends:Paragraph({ Title = "Friends", Desc = friendsText() })
-
-  -- DEBUG
-  local Debug = Window:Tab({ Title = "Debug", Icon = "bug" })
-  Debug:Toggle({ Title = "Overlay above my character", Value = Settings.Overlay,
-    Callback = function(v) Settings.Overlay = v and true or false end })
-  UI.enemy = Debug:Paragraph({ Title = "Enemy model (current target)", Desc = "-" })
-  Debug:Toggle({ Title = "Animation logger", Desc = "Prints animation ids it doesn't know (F9)", Value = Settings.AnimLogger,
-    Callback = function(v) Settings.AnimLogger = v and true or false end })
-  Debug:Button({ Title = "Copy logged animation ids", Callback = function()
-    local list = {}
-    for _, e in pairs(State.unknownAnims) do list[#list + 1] = e end
-    copyToClipboard(HttpService:JSONEncode(list))
-  end })
-  Debug:Button({ Title = "Copy fight telemetry (JSON)", Callback = function()
-    copyToClipboard(HttpService:JSONEncode(brain:telemetry()))
-  end })
-
-  pcall(function() Window:SelectTab(1) end)
-end
-
-if WindUI then
-  local ok, err = pcall(buildUI)
-  if not ok then warn("[UndyingHeroAI] WindUI build failed: " .. tostring(err)) end
-end
-
--- Hotkeys when WindUI isn't available (WindUI keybinds handle them otherwise).
-if not Window then
-  track(UserInputService.InputBegan:Connect(function(input, processed)
-    if processed or input.UserInputType ~= Enum.UserInputType.Keyboard then return end
-    if input.KeyCode == Enum.KeyCode[Settings.ToggleKey] then setEnabled(not State.enabled) end
-    if input.KeyCode == Enum.KeyCode[Settings.FightKey] then setFightMode(not brain.cfg.fightMode) end
-    if input.KeyCode == Enum.KeyCode[Settings.FriendKey] then friendCurrentTarget() end
-  end))
-  notify("Undying Hero AI", "Loaded without WindUI. " .. Settings.ToggleKey .. " = AI, " .. Settings.FightKey .. " = fight mode, "
-    .. Settings.FriendKey .. " = friend the current target")
-end
-
---------------------------------------------------------------------------------
--- Wiring
---------------------------------------------------------------------------------
-track(RunService.Heartbeat:Connect(function(dt)
-  local ok, err = pcall(step, dt)
-  if not ok then
-    State.errors = State.errors + 1
-    State.lastError = tostring(err)
-    if State.errors % 60 == 1 then warn("[UndyingHeroAI] step error: " .. tostring(err)) end
   end
-end))
 
-RunService:BindToRenderStep("UndyingHeroAI_Camera", Enum.RenderPriority.Camera.Value + 1, function(dt)
-  pcall(cameraStep, dt)
-end)
-
-track(LocalPlayer.CharacterAdded:Connect(function()
-  State.savedAutoRotate = nil
-  State.overlay = nil
-  State.awakenedUntil = 0
-  brain.myLastHp = nil
-  brain.route = nil
-  Input.releaseAll()
-  if State.enabled and Settings.MovementMethod == "Humanoid:Move" then
-    task.delay(0.5, function() if State.enabled then setControls(false) end end)
+  local function newTab(cfg)
+    local ok, tab = pcall(function() return Window:Tab(cfg) end)
+    if not ok or tab == nil then
+      -- an icon this WindUI version doesn't have can break a tab: retry without it
+      ok, tab = pcall(function() return Window:Tab({ Title = cfg.Title }) end)
+    end
+    if not ok or tab == nil then
+      State.uiErrors = State.uiErrors + 1
+      warn("[UndyingHeroAI] tab failed: " .. tostring(cfg.Title))
+      return safeTab(DUMMY)
+    end
+    return safeTab(tab)
   end
-end))
 
-local function refreshPlayers()
-  if UI.playerDropdown then pcall(function() UI.playerDropdown:Refresh(playerNames()) end) end
-  if UI.friendPick then pcall(function() UI.friendPick:Refresh(playerNames()) end) end
-  if UI.friends then pcall(function() UI.friends:SetDesc(friendsText()) end) end
-end
-track(Players.PlayerAdded:Connect(refreshPlayers))
-track(Players.PlayerRemoving:Connect(function(p)
-  if p.Name == Settings.SelectedPlayer then Settings.SelectedPlayer = nil end
-  task.defer(refreshPlayers)
-end))
+  local function brainToggle(tab, title, desc, key)
+    return tab:Toggle({ Title = title, Desc = desc, Value = brain.cfg[key] and true or false,
+      Callback = function(v) brain:configure({ [key] = v and true or false }); if Panel then Panel.refresh() end end })
+  end
 
--- UI readouts at 4 Hz
-local uiAcc = 0
-track(RunService.Heartbeat:Connect(function(dt)
-  uiAcc = uiAcc + dt
-  if uiAcc < 0.25 then return end
-  uiAcc = 0
-  if UI.status then pcall(function() UI.status:SetDesc(statusText()) end) end
-  if UI.enemy then pcall(function() UI.enemy:SetDesc(enemyText()) end) end
-  if UI.nearby then
+  local function brainSlider(tab, title, desc, key, lo, hi, stepSize, scale)
+    scale = scale or 1
+    local cur = tonumber(brain.cfg[key]) or lo
+    local default = math.floor(cur * scale + 0.5)
+    if default < lo then default = lo end
+    if default > hi then default = hi end
+    return tab:Slider({ Title = title, Desc = desc, Step = stepSize,
+      Value = { Min = lo, Max = hi, Default = default },
+      Callback = function(v) brain:configure({ [key] = (tonumber(v) or 0) / scale }) end })
+  end
+
+  local function buildUI()
+    local vw, vh = viewport()
+    local okWin, win = pcall(function()
+      return WindUI:CreateWindow({
+        Title = "Undying Hero AI",
+        Icon = "bot",
+        Author = "AI vs Players  |  v" .. Brain.VERSION,
+        Folder = "UndyingHeroAI",
+        Size = UDim2.fromOffset(math.floor(math.min(600, vw - 40)), math.floor(math.min(480, vh - 40))),
+        Theme = "Dark",
+        Transparent = true,
+        SideBarWidth = IS_TOUCH and 150 or 190,
+      })
+    end)
+    if not okWin or win == nil then
+      State.windUIError = "window: " .. tostring(win)
+      return
+    end
+    Window = win
+    pcall(function() Window:SetToggleKey(Enum.KeyCode.RightShift) end)
     pcall(function()
-      local _, _, root = getChar()
-      if not root then return end
-      local rows = {}
-      for _, p in ipairs(Players:GetPlayers()) do
-        local c = p.Character
-        local r = c and c:FindFirstChild("HumanoidRootPart")
-        if p ~= LocalPlayer and r then
-          local d = (r.Position - root.Position).Magnitude
-          if d <= brain.cfg.detectRadius then
-            rows[#rows + 1] = string.format("%s  %.0f studs%s", p.Name, d, isFriend(p) and "  (friend)" or "")
+      Window:EditOpenButton({ Title = "Undying Hero AI", Icon = "bot", CornerRadius = UDim.new(0, 12),
+                              StrokeThickness = 2, Draggable = true, Enabled = true })
+    end)
+
+    -- MAIN
+    local Main = newTab({ Title = "Main", Icon = "bot" })
+    UI.status = Main:Paragraph({ Title = "Status", Desc = statusText() })
+    UI.enabledToggle = Main:Toggle({ Title = "AI Enabled", Desc = "Master switch: camera, movement and key presses",
+      Value = false, Callback = function(v) setEnabled(v) end })
+    UI.keys.toggle = Main:Keybind({ Title = "AI on/off key", Desc = "Press to switch the AI on or off", Value = Settings.ToggleKey,
+      Callback = function() toggleAI() end })
+    UI.fightToggle = Main:Toggle({ Title = "Fight Mode", Desc = "Lock onto a target and fight it. Off = defend only",
+      Value = brain.cfg.fightMode, Callback = function(v) setFightMode(v) end })
+    UI.keys.fight = Main:Keybind({ Title = "Fight mode key", Desc = "Press to switch fight mode", Value = Settings.FightKey,
+      Callback = function() toggleFight() end })
+    UI.targetMode = Main:Dropdown({ Title = "Target Mode", Values = TARGET_MODES, Value = Settings.TargetMode,
+      Callback = function(v)
+        if type(v) == "table" then v = v[1] or v.Title end
+        setTargetMode(v)
+      end })
+    Main:Toggle({ Title = "On-screen buttons", Desc = "Big tappable AI / Fight / Friend buttons (always on for phones)",
+      Value = IS_TOUCH, Callback = function(v) if Panel then Panel.setVisible(v and true or false) end end })
+    Main:Button({ Title = "Panic: stop everything", Desc = "Releases every key and turns the AI off",
+      Callback = function() setEnabled(false) end })
+
+    -- COMBAT
+    local Combat = newTab({ Title = "Combat", Icon = "swords" })
+    Combat:Section({ Title = "Defense" })
+    brainToggle(Combat, "Auto Block", "Hold F when an attack is coming", "autoBlock")
+    brainToggle(Combat, "Auto Counter (Crossfire)", "Use move 4 to counter melee", "autoCounter")
+    brainToggle(Combat, "Auto Dash / Evade", "Side dash out of projectiles and grabs", "autoDash")
+    brainToggle(Combat, "Auto Evasive", "Q out of ragdoll when it matters", "autoEvasive")
+    Combat:Section({ Title = "Offense" })
+    brainToggle(Combat, "Use Moves (1-4)", "Grave Maker, Blast Breaker, Point Blank, Crossfire", "useSkills")
+    brainToggle(Combat, "Use Awakening (G)", "Activate Unkillable when the bar is full", "useUltimate")
+    brainToggle(Combat, "Combo Techs", "Twisted dash and Grave Maker loop", "useTechs")
+    brainToggle(Combat, "Probe G when the bar can't be read", "Try G every few seconds in combat", "ultBlind")
+    Combat:Section({ Title = "Personality" })
+    brainSlider(Combat, "Aggression %", "How often it commits", "aggression", 0, 100, 1, 100)
+    brainSlider(Combat, "Reaction time (ms)", "Delay before it reacts to an attack", "reactionTime", 0, 500, 10, 1000)
+    brainSlider(Combat, "Notice chance %", "Chance to see each attack (lower = beatable)", "reactChance", 40, 100, 1, 100)
+    brainSlider(Combat, "Retreat at HP %", "Kite and poke below this health", "retreatHp", 0, 60, 1, 100)
+    brainSlider(Combat, "Engage radius", "Fight mode chases targets inside this", "engageRadius", 10, 400, 5, 1)
+    brainSlider(Combat, "Detect radius", "Players inside this count as nearby", "detectRadius", 20, 500, 5, 1)
+
+    -- EXPERIMENTAL
+    local Exp = newTab({ Title = "Experimental", Icon = "flask-conical" })
+    Exp:Paragraph({ Title = "Experimental systems",
+      Desc = "Each one can be switched off to compare. They learn during the fight: the longer it fights you, the better it reads you." })
+    brainToggle(Exp, "Ping-compensated prediction", "Aim where their hitbox will be when the move lands (ping + velocity + accel + dash model)", "expPrediction")
+    brainSlider(Exp, "Extra lead (ms)", "Added to ping for Roblox interpolation", "extraLead", 0, 250, 5, 1000)
+    brainToggle(Exp, "Hit-probability gate", "Only spend long cooldowns when P(hit) is high", "expHitGate")
+    brainSlider(Exp, "Gate threshold %", "Minimum P(hit) to commit", "hitGate", 10, 95, 1, 100)
+    brainToggle(Exp, "Enemy model", "Reads their actions, tracks their dash/evasive/counter cooldowns, baits counters, dumps combos when evasive is down", "expEnemyModel")
+    brainToggle(Exp, "Anticipation", "Predicts their next action and attack rhythm, pre-blocks the beat", "expAnticipation")
+    brainToggle(Exp, "Tactic learner", "UCB1 bandit learns which tactic works on each opponent", "expBandit")
+    brainSlider(Exp, "Exploration", "How much the learner experiments", "banditC", 0, 200, 5, 100)
+    brainToggle(Exp, "Danger-field navigation", "Samples 17 moves and avoids predicted hit zones", "expDangerField")
+    brainToggle(Exp, "Wall-combo routing", "Positions so knockback pins them into walls", "expWallRouting")
+    brainToggle(Exp, "Undying insurance", "Holds the awakening until HP is low (or a boss shows up) so the death-awakening revive is ready", "expUndyingInsurance")
+    brainToggle(Exp, "Meat-shield positioning", "TSB is free-for-all: keeps its target between itself and the others so their shots hit each other", "expMeatShield")
+    brainToggle(Exp, "Time-to-kill targeting", "Focuses the target it can kill fastest relative to its threat", "expTTKTargeting")
+    Exp:Toggle({ Title = "Move confirmation", Desc = "Watches its own animations; a key press that never became a move (eaten by stun or lag) gets its cooldown refunded instead of idling",
+      Value = Settings.ConfirmMoves, Callback = function(v) Settings.ConfirmMoves = v and true or false end })
+    Exp:Toggle({ Title = "Director camera", Desc = "Cinematic side-on framing for recording", Value = Settings.DirectorCam,
+      Callback = function(v) Settings.DirectorCam = v and true or false; if not v then pcall(restoreCamera) end end })
+    Exp:Button({ Title = "Forget learned data", Desc = "Reset enemy models and tactic stats",
+      Callback = function() brain:forget(); notify("Undying Hero AI", "Learned data cleared") end })
+
+    -- CAMERA & MOVEMENT
+    local Cam = newTab({ Title = "Camera & Movement", Icon = "camera" })
+    brainToggle(Cam, "Camera Lock", "Keep the camera on the target", "cameraLock")
+    brainToggle(Cam, "Face Target", "Turn the character to face the target", "faceTarget")
+    brainToggle(Cam, "Strafe", "Circle the target instead of walking straight in", "strafe")
+    Cam:Slider({ Title = "Camera smoothing %", Step = 1, Value = { Min = 0, Max = 95, Default = math.floor(Settings.CameraSmoothing * 100) },
+      Callback = function(v) Settings.CameraSmoothing = (tonumber(v) or 0) / 100 end })
+    Cam:Slider({ Title = "Aim height", Step = 0.5, Value = { Min = 0, Max = 6, Default = Settings.CameraHeight },
+      Callback = function(v) Settings.CameraHeight = tonumber(v) or 0 end })
+    Cam:Dropdown({ Title = "Movement method", Values = { "Humanoid:Move", "WASD Keys" }, Value = Settings.MovementMethod,
+      Callback = function(v)
+        if type(v) == "table" then v = v[1] or v.Title end
+        Settings.MovementMethod = v or "Humanoid:Move"
+        Input.releaseAll()
+        if State.enabled then
+          setControls(Settings.MovementMethod ~= "Humanoid:Move")
+          State.controlsDisabled = Settings.MovementMethod == "Humanoid:Move"
+        end
+      end })
+    Cam:Slider({ Title = "Brain rate (Hz)", Step = 1, Value = { Min = 10, Max = 60, Default = Settings.BrainHz },
+      Callback = function(v) Settings.BrainHz = math.max(5, tonumber(v) or 30) end })
+
+    -- TARGETS
+    local Targets = newTab({ Title = "Targets", Icon = "crosshair" })
+    UI.playerDropdown = Targets:Dropdown({ Title = "Selected player", Desc = "Used by the 'Selected Player' target mode",
+      Values = playerNames(), AllowNone = true,
+      Callback = function(v)
+        if type(v) == "table" then v = v[1] or v.Title end
+        Settings.SelectedPlayer = v
+      end })
+    Targets:Button({ Title = "Refresh player list",
+      Callback = function() pcall(function() UI.playerDropdown:Refresh(playerNames()) end) end })
+    Targets:Toggle({ Title = "Highlight target", Value = Settings.HighlightTarget,
+      Callback = function(v) Settings.HighlightTarget = v and true or false; if not v then pcall(updateHighlight, nil) end end })
+    UI.nearby = Targets:Paragraph({ Title = "Nearby", Desc = "-" })
+
+    -- FRIENDS
+    local Friends = newTab({ Title = "Friends", Icon = "users" })
+    Friends:Paragraph({ Title = "Friends are safe",
+      Desc = "The AI never targets or locks onto a friend, and holds any M1, move or Awakening that would hit a friend standing near its target." })
+    Friends:Toggle({ Title = "Never attack friends", Desc = "Off = friends are treated like everyone else",
+      Value = Settings.ProtectFriends, Callback = function(v)
+        Settings.ProtectFriends = v and true or false
+        if UI.friends then pcall(function() UI.friends:SetDesc(friendsText()) end) end
+      end })
+    UI.friendPick = Friends:Dropdown({ Title = "Player", Desc = "Someone in this server", Values = playerNames(), AllowNone = true,
+      Callback = function(v)
+        if type(v) == "table" then v = v[1] or v.Title end
+        Settings.FriendPick = v
+      end })
+    Friends:Button({ Title = "Add as friend", Callback = function()
+      if Settings.FriendPick then setFriend(Settings.FriendPick, true) else notify("Undying Hero AI", "Pick a player first") end
+    end })
+    Friends:Button({ Title = "Remove from friends", Callback = function()
+      if Settings.FriendPick then setFriend(Settings.FriendPick, false) else notify("Undying Hero AI", "Pick a player first") end
+    end })
+    Friends:Button({ Title = "Friend my current target", Desc = "Whoever the AI is locked onto right now",
+      Callback = friendCurrentTarget })
+    UI.keys.friend = Friends:Keybind({ Title = "Friend-target key", Desc = "Press to friend whoever the AI is locked onto",
+      Value = Settings.FriendKey, Callback = function() friendKeyPressed() end })
+    Friends:Toggle({ Title = "My Roblox friends count as friends", Desc = "Checks each player against your Roblox friends list",
+      Value = Settings.RobloxFriendsAreFriends, Callback = function(v) Settings.RobloxFriendsAreFriends = v and true or false end })
+    Friends:Button({ Title = "Clear all friends", Callback = function()
+      Settings.Friends = {}
+      saveFriends()
+      if UI.friends then pcall(function() UI.friends:SetDesc(friendsText()) end) end
+      if Panel then Panel.refresh() end
+      notify("Undying Hero AI", "Friends list cleared")
+    end })
+    UI.friends = Friends:Paragraph({ Title = "Friends", Desc = friendsText() })
+
+    -- DEBUG
+    local Debug = newTab({ Title = "Debug", Icon = "bug" })
+    Debug:Toggle({ Title = "Overlay above my character", Value = Settings.Overlay,
+      Callback = function(v) Settings.Overlay = v and true or false end })
+    UI.enemy = Debug:Paragraph({ Title = "Enemy model (current target)", Desc = "-" })
+    Debug:Toggle({ Title = "Animation logger", Desc = "Prints animation ids it doesn't know (F9)", Value = Settings.AnimLogger,
+      Callback = function(v) Settings.AnimLogger = v and true or false end })
+    Debug:Button({ Title = "Copy logged animation ids", Callback = function()
+      local list = {}
+      for _, e in pairs(State.unknownAnims) do list[#list + 1] = e end
+      copyToClipboard(HttpService:JSONEncode(list))
+    end })
+    Debug:Button({ Title = "Copy fight telemetry (JSON)", Callback = function()
+      copyToClipboard(HttpService:JSONEncode(brain:telemetry()))
+    end })
+    Debug:Button({ Title = "Copy diagnostics", Desc = "Executor, menu and error info, for bug reports",
+      Callback = function() copyToClipboard(diagnosticsText()) end })
+
+    pcall(function() Window:SelectTab(1) end)
+  end
+
+  ------------------------------------------------------------------------------
+  -- ON-SCREEN PANEL: big tappable buttons. Shown on phones and tablets, and
+  -- whenever WindUI can't load (then it also gets the camera and friend
+  -- controls). Drag it by the title; "-" folds it to one line.
+  ------------------------------------------------------------------------------
+  local COLORS = {
+    bg = Color3.fromRGB(18, 20, 28), bar = Color3.fromRGB(32, 36, 50), text = Color3.fromRGB(235, 237, 245),
+    dim = Color3.fromRGB(190, 195, 210), on = Color3.fromRGB(40, 150, 84), off = Color3.fromRGB(165, 50, 56),
+    btn = Color3.fromRGB(52, 58, 80), accent = Color3.fromRGB(255, 196, 70),
+  }
+
+  local function buildPanel(full)
+    local P = { buttons = {}, visible = true, collapsed = false, full = full }
+    local W, BTN_H, GAP, TITLE_H, STATUS_H = 220, 34, 6, 30, full and 64 or 44
+    local keys = { "AI", "Fight", "Friend", "Target" }
+    if Window then keys[#keys + 1] = "Menu" end
+    if full then
+      keys[#keys + 1] = "CamLock"
+      keys[#keys + 1] = "Player"
+      keys[#keys + 1] = "AddFriend"
+      keys[#keys + 1] = "RemoveFriend"
+    end
+    local bodyH = #keys * (BTN_H + GAP) + STATUS_H + 10
+
+    local sg = newScreenGui("UndyingHeroAI_Panel", 60)
+    P.gui = sg
+    local _, vh = viewport()
+    local scale = vh / 620
+    if scale > 1.1 then scale = 1.1 end
+    if scale < 0.6 then scale = 0.6 end
+    local root = mk("Frame", { Name = "Panel", Position = UDim2.new(0, 12, 0.22, 0), Size = UDim2.fromOffset(W, TITLE_H + bodyH),
+      BackgroundColor3 = COLORS.bg, BackgroundTransparency = 0.1, BorderSizePixel = 0, Active = true }, sg)
+    corner(root, 10)
+    mk("UIStroke", { Color = COLORS.accent, Thickness = 1.5, Transparency = 0.35 }, root)
+    mk("UIScale", { Scale = scale }, root)
+    P.frame = root
+
+    local title = mk("TextButton", { Name = "Title", Size = UDim2.new(1, 0, 0, TITLE_H), BackgroundColor3 = COLORS.bar,
+      BorderSizePixel = 0, AutoButtonColor = false, Text = "  Undying Hero AI", TextXAlignment = Enum.TextXAlignment.Left,
+      Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = COLORS.accent }, root)
+    corner(title, 10)
+    local fold = mk("TextButton", { Name = "Fold", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -4, 0, 3),
+      Size = UDim2.fromOffset(26, 24), BackgroundTransparency = 1, Text = "-", Font = Enum.Font.GothamBold,
+      TextSize = 20, TextColor3 = COLORS.text }, root)
+    local body = mk("Frame", { Name = "Body", Position = UDim2.fromOffset(0, TITLE_H), Size = UDim2.new(1, 0, 0, bodyH),
+      BackgroundTransparency = 1 }, root)
+    P.title, P.body = title, body
+
+    local y = 8
+    for _, key in ipairs(keys) do
+      local b = mk("TextButton", { Name = key, Position = UDim2.fromOffset(8, y), Size = UDim2.new(1, -16, 0, BTN_H),
+        BackgroundColor3 = COLORS.btn, BorderSizePixel = 0, AutoButtonColor = true, Text = key,
+        Font = Enum.Font.GothamBold, TextScaled = true, TextColor3 = COLORS.text }, body)
+      corner(b, 8)
+      mk("UITextSizeConstraint", { MaxTextSize = 15, MinTextSize = 8 }, b)
+      mk("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }, b)
+      P.buttons[key] = b
+      y = y + BTN_H + GAP
+    end
+    P.status = mk("TextLabel", { Name = "Status", Position = UDim2.fromOffset(10, y), Size = UDim2.new(1, -20, 0, STATUS_H),
+      BackgroundTransparency = 1, Text = "", Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = COLORS.dim,
+      TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top }, body)
+
+    local function statusLine()
+      if not State.enabled then return "Off. Tap AI to start." end
+      local it = State.intent
+      local tgt = State.targetModel and State.targetModel.Name or "no target"
+      local s = tostring(it and it.state or "starting") .. "  |  " .. tgt
+      if full then
+        local fr = friendNames()
+        s = s .. "\nFriends: " .. (#fr > 0 and table.concat(fr, ", ") or "none")
+      end
+      return s
+    end
+
+    function P.refresh()
+      pcall(function()
+        local b = P.buttons
+        b.AI.Text = State.enabled and "AI: ON" or "AI: OFF"
+        b.AI.BackgroundColor3 = State.enabled and COLORS.on or COLORS.off
+        b.Fight.Text = brain.cfg.fightMode and "FIGHT MODE: ON" or "FIGHT MODE: OFF (defend)"
+        b.Fight.BackgroundColor3 = brain.cfg.fightMode and COLORS.on or COLORS.btn
+        b.Friend.Text = "FRIEND MY TARGET"
+        b.Target.Text = "TARGET: " .. Settings.TargetMode
+        if b.Menu then b.Menu.Text = "OPEN / CLOSE MENU" end
+        if b.CamLock then b.CamLock.Text = "CAMERA LOCK: " .. (brain.cfg.cameraLock and "ON" or "OFF") end
+        if b.Player then b.Player.Text = "PLAYER: " .. (Settings.FriendPick or "tap to pick") end
+        if b.AddFriend then b.AddFriend.Text = "ADD PLAYER AS FRIEND" end
+        if b.RemoveFriend then b.RemoveFriend.Text = "REMOVE PLAYER FROM FRIENDS" end
+        P.title.Text = P.collapsed and ("  AI: " .. (State.enabled and "ON" or "OFF") .. "  |  Undying Hero")
+          or "  Undying Hero AI"
+        P.status.Text = statusLine()
+      end)
+    end
+
+    function P.setVisible(v)
+      P.visible = v and true or false
+      pcall(function() sg.Enabled = P.visible end)
+    end
+
+    function P.destroy()
+      pcall(function() sg:Destroy() end)
+    end
+
+    local function on(key, fn)
+      local b = P.buttons[key]
+      if not b then return end
+      local handler = function()
+        local ok, err = pcall(fn)
+        if not ok then warn("[UndyingHeroAI] button " .. key .. ": " .. tostring(err)) end
+        P.refresh()
+      end
+      local ok = pcall(function() track(b.Activated:Connect(handler)) end)
+      if not ok then pcall(function() track(b.MouseButton1Click:Connect(handler)) end) end
+    end
+
+    on("AI", function() setEnabled(not State.enabled) end)
+    on("Fight", function() setFightMode(not brain.cfg.fightMode) end)
+    on("Friend", friendCurrentTarget)
+    on("Target", function()
+      local i = 1
+      for k, m in ipairs(TARGET_MODES) do if m == Settings.TargetMode then i = k end end
+      setTargetMode(TARGET_MODES[i % #TARGET_MODES + 1])
+      if UI.targetMode then pcall(function() UI.targetMode:Select(Settings.TargetMode) end) end
+    end)
+    on("Menu", function() if Window then Window:Toggle() end end)
+    on("CamLock", function() brain:configure({ cameraLock = not brain.cfg.cameraLock }) end)
+    on("Player", function()
+      local names = playerNames()
+      if #names == 0 then
+        Settings.FriendPick = nil
+        notify("Undying Hero AI", "No other players in this server")
+        return
+      end
+      local i = 0
+      for k, n in ipairs(names) do if n == Settings.FriendPick then i = k end end
+      Settings.FriendPick = names[i % #names + 1]
+      Settings.SelectedPlayer = Settings.FriendPick   -- also used by the "Selected Player" target mode
+    end)
+    on("AddFriend", function()
+      if Settings.FriendPick then setFriend(Settings.FriendPick, true)
+      else notify("Undying Hero AI", "Tap PLAYER to pick someone first") end
+    end)
+    on("RemoveFriend", function()
+      if Settings.FriendPick then setFriend(Settings.FriendPick, false)
+      else notify("Undying Hero AI", "Tap PLAYER to pick someone first") end
+    end)
+
+    pcall(function()
+      track(fold.Activated:Connect(function()
+        P.collapsed = not P.collapsed
+        body.Visible = not P.collapsed
+        root.Size = UDim2.fromOffset(W, P.collapsed and TITLE_H or (TITLE_H + bodyH))
+        fold.Text = P.collapsed and "+" or "-"
+        P.refresh()
+      end))
+    end)
+
+    -- drag by the title bar (mouse or finger)
+    pcall(function()
+      local dragging, dragStart, startPos = false, nil, nil
+      track(title.InputBegan:Connect(function(input)
+        local ty = input.UserInputType
+        if ty == Enum.UserInputType.MouseButton1 or ty == Enum.UserInputType.Touch then
+          dragging, dragStart, startPos = true, input.Position, root.Position
+        end
+      end))
+      track(UserInputService.InputChanged:Connect(function(input)
+        if not dragging then return end
+        local ty = input.UserInputType
+        if ty == Enum.UserInputType.MouseMovement or ty == Enum.UserInputType.Touch then
+          local d = input.Position - dragStart
+          root.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+      end))
+      track(UserInputService.InputEnded:Connect(function(input)
+        local ty = input.UserInputType
+        if ty == Enum.UserInputType.MouseButton1 or ty == Enum.UserInputType.Touch then dragging = false end
+      end))
+    end)
+
+    P.refresh()
+    return P
+  end
+
+  ------------------------------------------------------------------------------
+  -- Build the menus
+  ------------------------------------------------------------------------------
+  local lib, why = loadWindUI()
+  if lib then
+    WindUI = lib
+    bootStage("building the WindUI menu")
+    local okUI, errUI = pcall(buildUI)
+    if not okUI then
+      State.windUIError = "build: " .. tostring(errUI)
+      warn("[UndyingHeroAI] WindUI build failed: " .. tostring(errUI))
+    end
+    if Window and State.uiMade < 5 then
+      State.windUIError = "only " .. State.uiMade .. " menu items worked"
+      pcall(function() Window:Destroy() end)
+      Window = nil
+    end
+  else
+    State.windUIError = why
+  end
+
+  bootStage("building the on-screen buttons")
+  local fullPanel = Window == nil
+  local okPanel, panelOrErr = pcall(buildPanel, fullPanel)
+  if okPanel then
+    Panel = panelOrErr
+    Panel.setVisible(IS_TOUCH or fullPanel)
+  else
+    warn("[UndyingHeroAI] on-screen buttons failed: " .. tostring(panelOrErr))
+  end
+  if not Window and not Panel then
+    error("neither the WindUI menu nor the on-screen buttons could be built (WindUI: "
+      .. tostring(State.windUIError) .. ")", 0)
+  end
+
+  ------------------------------------------------------------------------------
+  -- Wiring
+  ------------------------------------------------------------------------------
+  bootStage("connecting")
+
+
+  -- our own hotkey listener: works with and without WindUI
+  local function keyFor(which, default)
+    local v = nil
+    pcall(function() v = UI.keys[which] and UI.keys[which].Value end)
+    if type(v) == "string" and v ~= "" then return v end
+    return default
+  end
+  track(UserInputService.InputBegan:Connect(function(input, processed)
+    if processed then return end
+    pcall(function()
+      if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+      if UserInputService:GetFocusedTextBox() then return end
+      local name = input.KeyCode.Name
+      local sent = Input.sentAt[name]
+      if sent and os.clock() - sent < 0.3 then return end   -- a key the AI itself pressed
+      if name == keyFor("toggle", Settings.ToggleKey) then toggleAI()
+      elseif name == keyFor("fight", Settings.FightKey) then toggleFight()
+      elseif name == keyFor("friend", Settings.FriendKey) then friendKeyPressed()
+      elseif name == "RightShift" and not Window and Panel then Panel.setVisible(not Panel.visible) end
+    end)
+  end))
+
+  track(RunService.Heartbeat:Connect(function(dt)
+    local ok, err = pcall(step, dt)
+    if not ok then
+      State.errors = State.errors + 1
+      State.lastError = tostring(err)
+      if State.errors % 60 == 1 then warn("[UndyingHeroAI] step error: " .. tostring(err)) end
+    end
+  end))
+
+  RunService:BindToRenderStep("UndyingHeroAI_Camera", Enum.RenderPriority.Camera.Value + 1, function(dt)
+    pcall(cameraStep, dt)
+  end)
+  RunService:BindToRenderStep("UndyingHeroAI_Move", Enum.RenderPriority.Input.Value + 1, function()
+    pcall(moveStep)
+  end)
+
+  track(LocalPlayer.CharacterAdded:Connect(function()
+    State.savedAutoRotate = nil
+    State.overlay = nil
+    State.awakenedUntil = 0
+    State.selfRagdolled = false
+    brain.myLastHp = nil
+    brain.route = nil
+    Input.releaseAll()
+    if State.enabled and Settings.MovementMethod == "Humanoid:Move" then
+      task.delay(0.5, function() if State.enabled then setControls(false) end end)
+    end
+  end))
+
+  local function refreshPlayers()
+    if UI.playerDropdown then pcall(function() UI.playerDropdown:Refresh(playerNames()) end) end
+    if UI.friendPick then pcall(function() UI.friendPick:Refresh(playerNames()) end) end
+    if UI.friends then pcall(function() UI.friends:SetDesc(friendsText()) end) end
+    if Panel then Panel.refresh() end
+  end
+  track(Players.PlayerAdded:Connect(refreshPlayers))
+  track(Players.PlayerRemoving:Connect(function(p)
+    if p.Name == Settings.SelectedPlayer then Settings.SelectedPlayer = nil end
+    if p.Name == Settings.FriendPick then Settings.FriendPick = nil end
+    task.defer(refreshPlayers)
+  end))
+
+  -- UI readouts at 4 Hz
+  local uiAcc = 0
+  track(RunService.Heartbeat:Connect(function(dt)
+    uiAcc = uiAcc + dt
+    if uiAcc < 0.25 then return end
+    uiAcc = 0
+    if UI.status then pcall(function() UI.status:SetDesc(statusText()) end) end
+    if UI.enemy then pcall(function() UI.enemy:SetDesc(enemyText()) end) end
+    if Panel and Panel.visible then Panel.refresh() end
+    if UI.nearby then
+      pcall(function()
+        local _, _, root = getChar()
+        if not root then return end
+        local rows = {}
+        for _, p in ipairs(Players:GetPlayers()) do
+          local c = p.Character
+          local r = c and c:FindFirstChild("HumanoidRootPart")
+          if p ~= LocalPlayer and r then
+            local d = (r.Position - root.Position).Magnitude
+            if d <= brain.cfg.detectRadius then
+              rows[#rows + 1] = string.format("%s  %.0f studs%s", p.Name, d, isFriend(p) and "  (friend)" or "")
+            end
           end
         end
-      end
-      UI.nearby:SetDesc(#rows > 0 and table.concat(rows, "\n") or "Nobody within " .. brain.cfg.detectRadius .. " studs")
-    end)
-  end
-end))
+        UI.nearby:SetDesc(#rows > 0 and table.concat(rows, "\n") or ("Nobody within " .. tostring(brain.cfg.detectRadius) .. " studs"))
+      end)
+    end
+  end))
 
-local function destroy()
-  setEnabled(false)
-  for _, c in ipairs(State.conns) do pcall(function() c:Disconnect() end) end
-  State.conns = {}
-  pcall(function() RunService:UnbindFromRenderStep("UndyingHeroAI_Camera") end)
-  if State.highlight then pcall(function() State.highlight:Destroy() end) end
-  if State.overlay then pcall(function() State.overlay:Destroy() end) end
-  if Window then pcall(function() Window:Destroy() end) end
-  genv.UndyingHeroAI = nil
+  local function destroy()
+    pcall(setEnabled, false)
+    cleanupRuntime()
+    pcall(function() if Boot.gui then Boot.gui:Destroy() end end)
+    Boot.gui, Boot.frame, Boot.label = nil, nil, nil
+    genv.UndyingHeroAI = nil
+  end
+
+  genv.UndyingHeroAI = {
+    Brain = Brain, brain = brain, Settings = Settings, State = State, AnimDB = AnimDB, Input = Input,
+    Panel = Panel, Boot = Boot, Window = Window,
+    SetEnabled = setEnabled, SetFightMode = setFightMode, SetFriend = setFriend, Destroy = destroy,
+    Diagnostics = diagnosticsText,
+  }
+
+  bootDone()
+  bootStage("ready")
+  if Window then
+    notify("Undying Hero AI", "Loaded v" .. Brain.VERSION .. (IS_TOUCH and "  |  tap the menu button" or "  |  RightShift = menu"))
+  else
+    notify("Undying Hero AI", "Menu couldn't load, so the on-screen buttons are the menu. (" .. tostring(State.windUIError) .. ")")
+  end
 end
 
-genv.UndyingHeroAI = {
-  Brain = Brain, brain = brain, Settings = Settings, State = State, AnimDB = AnimDB, Input = Input,
-  SetEnabled = setEnabled, SetFightMode = setFightMode, SetFriend = setFriend, Destroy = destroy,
-}
-notify("Undying Hero AI", "Loaded v" .. Brain.VERSION .. "  |  RightShift = menu")
+local mainOk, mainErr = pcall(main)
+if not mainOk then
+  local ex = "unknown executor"
+  pcall(function() if type(identifyexecutor) == "function" then ex = tostring((identifyexecutor())) end end)
+  Boot.report = "Undying Hero AI v" .. Brain.VERSION .. " could not start\nexecutor: " .. ex
+    .. "\nstep: " .. tostring(Boot.stage) .. "\nerror: " .. tostring(mainErr)
+    .. "\nsteps: " .. table.concat(Boot.log, " > ")
+  warn("[UndyingHeroAI] " .. Boot.report)
+  if type(Boot.cleanup) == "function" then pcall(Boot.cleanup) end
+  bootBox("Undying Hero AI could not start.\nStep: " .. tostring(Boot.stage) .. "\nError: " .. tostring(mainErr)
+    .. "\n\nTap Copy error and send it to whoever gave you the script.", true)
+end

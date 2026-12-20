@@ -21,7 +21,20 @@ echo "== brain spec =="
 luau build/brain_spec_combined.luau
 
 if [ -f tests/roblox_mock.luau ]; then
+  # start-up lines ("[UndyingHeroAI] ...") are hidden; failures still print
+  quiet() { grep -v '^\[UndyingHeroAI\] ' || true; }
+
   echo "== roblox runtime smoke test (mocked services) =="
   cat tests/roblox_mock.luau UndyingHeroAI.lua tests/roblox_mock_steps.luau > build/roblox_mock_combined.luau
-  luau build/roblox_mock_combined.luau
+  luau build/roblox_mock_combined.luau | quiet; test "${PIPESTATUS[0]}" -eq 0
+
+  echo "== fallback: WindUI download fails, phone, controls can't be paused =="
+  { echo 'MockWindUIFail = true; MockTouch = true; MockRequireFails = true; MockControlsFight = true'
+    cat tests/roblox_mock.luau UndyingHeroAI.lua tests/roblox_mock_steps_fallback.luau; } > build/roblox_mock_fallback.luau
+  luau build/roblox_mock_fallback.luau | quiet; test "${PIPESTATUS[0]}" -eq 0
+
+  echo "== fatal: start-up fails half way =="
+  { echo 'MockFailHeartbeat = true'
+    cat tests/roblox_mock.luau UndyingHeroAI.lua tests/roblox_mock_steps_fatal.luau; } > build/roblox_mock_fatal.luau
+  luau build/roblox_mock_fatal.luau | quiet; test "${PIPESTATUS[0]}" -eq 0
 fi
