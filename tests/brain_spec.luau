@@ -274,5 +274,34 @@ do
   check("dump when their evasive is down", b:_routeFor(me(), false) == "dump")
 end
 
+-- 23. friends: never targeted, never a threat, never hit
+do
+  local b = Brain.new({ seed = 23, expBandit = false, autoDash = false, aggression = 1, expHitGate = false })
+  local pal = foe(7, 0, -3, { friendly = true, action = "m1", attacking = true, attackKind = "melee", attackRange = 5 })
+  local it = b:update(snap(0, me(), { pal }), 0.05)
+  check("friend is not targeted", it.targetId == nil, it.targetId)
+  check("friend is not attacked", not it.m1 and it.skill == nil and not it.ult, it.state)
+  check("friend's swing is not treated as a threat", not it.block, it.state)
+
+  -- an enemy with a friend standing right next to it: no swing, no skill
+  local b2 = Brain.new({ seed = 24, expBandit = false, autoDash = false, aggression = 1, expHitGate = false, reactionTime = 0 })
+  local hits = 0
+  for i = 0, 40 do
+    local it2 = b2:update(snap(i * 0.05, me(), { foe(1, 0, -4), foe(8, 1.5, -4.5, { friendly = true }) }), 0.05)
+    check("enemy still targeted next to a friend", it2.targetId == 1, it2.targetId)
+    if it2.m1 or it2.skill or it2.ult then hits = hits + 1 end
+  end
+  check("no hits while a friend is in the way", hits == 0, hits)
+
+  -- the same enemy alone: it fights
+  local b3 = Brain.new({ seed = 24, expBandit = false, autoDash = false, aggression = 1, expHitGate = false, reactionTime = 0 })
+  local acts = 0
+  for i = 0, 40 do
+    local it3 = b3:update(snap(i * 0.05, me(), { foe(1, 0, -4) }), 0.05)
+    if it3.m1 or it3.skill then acts = acts + 1 end
+  end
+  check("fights the enemy once the friend is gone", acts > 0, acts)
+end
+
 print(string.format("brain spec: %d passed, %d failed", passed, failed))
 if failed > 0 then error("brain spec failed") end

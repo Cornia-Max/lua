@@ -15,12 +15,14 @@ check("script registered in getgenv", api ~= nil)
 check("WindUI window built", MockWindUI.window ~= nil)
 local names = {}
 for _, t in ipairs(MockWindUI.tabs) do names[#names + 1] = t.Title end
-check("six tabs", #MockWindUI.tabs == 6, table.concat(names, ", "))
+check("seven tabs", #MockWindUI.tabs == 7, table.concat(names, ", "))
 local E = MockWindUI.elements
 check("AI Enabled toggle", E["AI Enabled"] ~= nil)
 check("Fight Mode toggle", E["Fight Mode"] ~= nil)
 check("experimental toggles", E["Ping-compensated prediction"] ~= nil and E["Enemy model"] ~= nil
   and E["Anticipation"] ~= nil and E["Tactic learner"] ~= nil and E["Director camera"] ~= nil)
+check("friends controls", E["Never attack friends"] ~= nil and E["Add as friend"] ~= nil
+  and E["Remove from friends"] ~= nil and E["Friend my current target"] ~= nil and E["Friend-target key"] ~= nil)
 check("toggle key is RightShift", MockWindUI.window.ToggleKey and MockWindUI.window.ToggleKey.Name == "RightShift")
 
 -- an enemy player 40 studs away
@@ -99,6 +101,31 @@ for _ = 1, 4 do
   RunFrames(40, world)
 end
 check("reacts to an attack animation (F / 4 / Q)", defended)
+
+-- friends: friend whoever it is locked onto; it must stop attacking them at once
+check("locked onto the rival", api.State.targetModel == enemyChar)
+E["Friend my current target"].Callback()
+check("rival marked as friend", api.Settings.Friends["Rival"] == true)
+RunFrames(5, world)
+local f0 = #VIMLog
+RunFrames(240, world)
+local friendHits = 0
+for i = f0 + 1, #VIMLog do
+  local e = VIMLog[i]
+  if e.down and (e.kind == "mouse" or (e.kind == "key" and (e.key == "One" or e.key == "Two" or e.key == "Three" or e.key == "G"))) then
+    friendHits = friendHits + 1
+  end
+end
+check("no attacks on a friend", friendHits == 0, friendHits)
+check("friend not targeted", api.State.targetModel ~= enemyChar)
+check("friend not highlighted", api.State.highlight == nil or api.State.highlight.Adornee ~= enemyChar)
+check("friends list shows the rival", E["Friends"].Desc ~= nil and string.find(E["Friends"].Desc, "Rival") ~= nil, E["Friends"].Desc)
+-- un-friend through the dropdown: it fights again
+E["Player"]:Set("Rival")
+E["Remove from friends"].Callback()
+check("rival removed", api.Settings.Friends["Rival"] == nil)
+RunFrames(60, world)
+check("rival targeted again", api.State.targetModel == enemyChar)
 
 -- fight mode off through its keybind: no more M1s
 E["Fight mode key"].Callback("K")

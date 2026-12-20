@@ -22,6 +22,13 @@
     RightShift  show / hide the WindUI window
     P           AI on / off
     K           fight mode on / off
+    L           mark whoever the AI is locked onto as a friend
+
+  FRIENDS (Friends tab)
+    Mark players as friends and the AI never targets them, never locks the
+    camera on them, and holds any M1, move or Awakening that would hit one
+    standing near its real target. The list is saved between runs when your
+    executor supports writefile. Optionally, your Roblox friends count too.
 
   EXPERIMENTAL SYSTEMS (each one can be switched off in the Experimental tab)
     * Ping-compensated hit prediction (live ping + velocity + accel + dash model)
@@ -581,12 +588,15 @@ end
 --------------------------------------------------------------------------------
 function Brain:_perceive(snap, me, now)
   local list = snap.others or {}
-  local foes = {}
+  local foes, friends = {}, {}
   local mx, mz = me.pos.x, me.pos.z
   for i = 1, #list do
     local o = list[i]
     if o and o.pos and o.id ~= nil then
-      if o.dead then
+      if o.friendly then
+        -- marked as a friend: never a target, never a threat, never in the way of a hit
+        if not o.dead then friends[#friends + 1] = o end
+      elseif o.dead then
         self.dead[o.id] = now
       else
         local ux, uz, d = unit(o.pos.x - mx, o.pos.z - mz)
@@ -604,6 +614,7 @@ function Brain:_perceive(snap, me, now)
     end
   end
   table.sort(foes, function(a, b) return a._d < b._d end)
+  self.friends = friends
   -- forget enemies not seen for a minute
   for id, m in pairs(self.mem) do
     if now - m.lastSeen > 60 then self.mem[id] = nil end
@@ -835,7 +846,48 @@ function Brain:_facing(it, me)
 end
 
 function Brain:_canM1(now)
+  if self._friendM1 then return false end   -- a friend is in the swing
   return now - self.lastM1 >= self.kit.m1Interval and now >= (self.ready.m1string or 0)
+end
+
+--------------------------------------------------------------------------------
+-- FRIENDS: never hit someone the user marked as a friend
+--------------------------------------------------------------------------------
+function Brain:_friendNear(me, r)
+  local fr = self.friends
+  if not fr or not me or not me.pos then return false end
+  for i = 1, #fr do
+    if hyp(fr[i].pos.x - me.pos.x, fr[i].pos.z - me.pos.z) < r then return true end
+  end
+  return false
+end
+
+-- True when a friend stands where a move would land: in the lane toward the
+-- aim point (reach plus a margin, `width` to either side) or within `splash`
+-- of the aim point (area moves, knockback into them).
+function Brain:_friendInWay(me, reach, ax, az, width, splash)
+  local fr = self.friends
+  if not fr or #fr == 0 or not me or not me.pos then return false end
+  local mx, mz = me.pos.x, me.pos.z
+  if ax == nil then
+    local t = self._tgt
+    if t and t.pos then ax, az = t.pos.x, t.pos.z
+    elseif me.look then ax, az = mx + me.look.x * reach, mz + me.look.z * reach
+    else return self:_friendNear(me, reach + 1.5) end
+  end
+  local dx, dz, dl = unit(ax - mx, az - mz)
+  if dl < 0.1 then return self:_friendNear(me, reach + 1.5) end
+  width = width or 4
+  splash = splash or 6
+  for i = 1, #fr do
+    local p = fr[i].pos
+    local rx, rz = p.x - mx, p.z - mz
+    local along = rx * dx + rz * dz
+    local perp = abs(rz * dx - rx * dz)
+    if along > -1.5 and along < reach + 1.5 and perp < width then return true end
+    if hyp(p.x - ax, p.z - az) < splash then return true end
+  end
+  return false
 end
 
 function Brain:_m1(it, now)
@@ -878,6 +930,10 @@ function Brain:_useSkill(it, me, slot, moves, aimX, aimZ, why, force)
   local mv = moves[slot]
   if not force and not self:_safeCommit(mv, self._tgt) then
     self.stats.unsafeSkips = (self.stats.unsafeSkips or 0) + 1
+    return false
+  end
+  if self:_friendInWay(me, mv.range or 8, aimX, aimZ) then
+    self.stats.friendHolds = (self.stats.friendHolds or 0) + 1
     return false
   end
   it.skill = slot
@@ -1290,7 +1346,8 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
   elseif me.ult ~= nil and not self.ultFullSince then self.ultFullSince = now end
   local heldLong = self.ultFullSince ~= nil and now - self.ultFullSince > 25   -- don't sit on it forever
   local holdUlt = cfg.expUndyingInsurance and hpFrac >= cfg.insuranceHp and not heldLong
-  if free and cfg.useUltimate and not me.awakened and d < 30 and not holdUlt and self:_ultReady(me, now) then
+  if free and cfg.useUltimate and not me.awakened and d < 30 and not holdUlt and self:_ultReady(me, now)
+     and not self:_friendNear(me, 12) then
     it.ult = true
     self:_spend("ult", 3)
     self.ultTryAt = now + cfg.ultRetryInterval
@@ -1579,6 +1636,7 @@ function Brain:update(snap, dt)
   local tgt = nil
   if cfg.fightMode then tgt = self:_pickTarget(foes) end
   self._tgt = tgt
+  self._friendM1 = tgt ~= nil and self:_friendInWay(me, self.kit.m1Range, tgt.pos.x, tgt.pos.z, 3.5, 3.5)
   self.targetId = tgt and tgt.id or nil
   it.targetId = self.targetId
   local tactic = self:_episode(tgt, me, now)
@@ -1621,7 +1679,8 @@ function Brain:update(snap, dt)
 
   -- Emergency awakening: when hurt or under fire, the ult is a defensive tool
   -- too (its startup is protected and Undying's death awakening needs it active).
-  if cfg.emergencyUlt and cfg.useUltimate and not me.awakened and not me.busy and now >= self.lockUntil and self:_ultReady(me, now) then
+  if cfg.emergencyUlt and cfg.useUltimate and not me.awakened and not me.busy and now >= self.lockUntil and self:_ultReady(me, now)
+     and not self:_friendNear(me, 12) then
     local hpFrac = 1
     if me.hp and me.maxHp and me.maxHp > 0 then hpFrac = me.hp / me.maxHp end
     local pressured = threat ~= nil or self.blocking
@@ -1781,6 +1840,12 @@ local Settings = {
   ConfirmMoves = true,                -- experimental: refund presses that never became a move
   ToggleKey = "P",
   FightKey = "K",
+  -- friends: players the AI never targets or hits (Friends tab)
+  Friends = {},                       -- [username] = true, saved between runs
+  ProtectFriends = true,
+  RobloxFriendsAreFriends = false,    -- also protect your Roblox friends list
+  FriendKey = "L",                    -- friend whoever the AI is locked onto
+  FriendPick = nil,
   Keys = {
     Dash = "Q", Block = "F", Ult = "G", Jump = "Space",
     Skills = { "One", "Two", "Three", "Four" },
@@ -2115,7 +2180,86 @@ local function gatherCharacters()
   return list
 end
 
+--------------------------------------------------------------------------------
+-- FRIENDS: players the AI never targets or hits. The list is saved to
+-- UndyingHeroAI_friends.json when the executor offers writefile/readfile.
+--------------------------------------------------------------------------------
+local FRIENDS_FILE = "UndyingHeroAI_friends.json"
+local robloxFriend = {}   -- [UserId] = true / false, filled in the background
+
+local function isFriend(player)
+  if not player or not Settings.ProtectFriends then return false end
+  if Settings.Friends[player.Name] then return true end
+  if Settings.RobloxFriendsAreFriends then
+    local known = robloxFriend[player.UserId]
+    if known == nil then
+      robloxFriend[player.UserId] = false          -- until the lookup answers
+      task.spawn(function()
+        local ok, yes = pcall(function() return LocalPlayer:IsFriendsWith(player.UserId) end)
+        robloxFriend[player.UserId] = ok and yes == true
+      end)
+      return false
+    end
+    return known
+  end
+  return false
+end
+
+local function friendNames()
+  local list = {}
+  for name in pairs(Settings.Friends) do list[#list + 1] = name end
+  table.sort(list)
+  return list
+end
+
+local function saveFriends()
+  if type(writefile) ~= "function" then return end
+  pcall(function() writefile(FRIENDS_FILE, HttpService:JSONEncode(friendNames())) end)
+end
+
+local function loadFriends()
+  if type(readfile) ~= "function" or type(isfile) ~= "function" then return end
+  pcall(function()
+    if not isfile(FRIENDS_FILE) then return end
+    local list = HttpService:JSONDecode(readfile(FRIENDS_FILE))
+    if type(list) ~= "table" then return end
+    for _, name in ipairs(list) do
+      if type(name) == "string" and name ~= "" then Settings.Friends[name] = true end
+    end
+  end)
+end
+loadFriends()
+
+local function friendsText()
+  local list = friendNames()
+  if #list == 0 then return "No friends yet. Pick a player above and press Add as friend." end
+  local rows = {}
+  for _, name in ipairs(list) do
+    rows[#rows + 1] = name .. (Players:FindFirstChild(name) and "  (in this server)" or "")
+  end
+  return (Settings.ProtectFriends and "Protected:\n" or "Protection is OFF:\n") .. table.concat(rows, "\n")
+end
+
+local function setFriend(name, on)
+  if type(name) ~= "string" or name == "" or name == LocalPlayer.Name then return end
+  Settings.Friends[name] = on and true or nil
+  saveFriends()
+  if UI.friends then pcall(function() UI.friends:SetDesc(friendsText()) end) end
+  notify("Undying Hero AI", on and (name .. " is a friend: the AI won't attack them") or (name .. " removed from friends"))
+end
+
+local function friendCurrentTarget()
+  local model = State.targetModel
+  local player = model and Players:GetPlayerFromCharacter(model)
+  if not player then
+    notify("Undying Hero AI", "No player target to friend right now")
+    return
+  end
+  setFriend(player.Name, true)
+end
+
 local function isTargetable(player)
+  if player and isFriend(player) then return false end
   local mode = Settings.TargetMode
   if mode == "Selected Player" then return player ~= nil and player.Name == Settings.SelectedPlayer end
   if mode == "Players + NPCs" then return true end
@@ -2150,6 +2294,7 @@ local function othersSnapshot(myChar, myRoot, t)
       local root = model:FindFirstChild("HumanoidRootPart")
       if hum and root and (root.Position - myRoot.Position).Magnitude <= maxD then
         local player = Players:GetPlayerFromCharacter(model)
+        local friendly = isFriend(player)
         local info = watchCharacter(model)
         local p, v, lk = root.Position, root.AssemblyLinearVelocity, root.CFrame.LookVector
         local acting = info.action ~= nil and t < info.endT
@@ -2159,7 +2304,7 @@ local function othersSnapshot(myChar, myRoot, t)
         local o = {
           id = idFor(model), name = player and player.Name or model.Name,
           class = player and ("player:" .. player.Name) or model.Name,
-          isPlayer = player ~= nil, targetable = isTargetable(player),
+          isPlayer = player ~= nil, friendly = friendly, targetable = (not friendly) and isTargetable(player),
           pos = { x = p.X, y = p.Y, z = p.Z }, vel = { x = v.X, y = v.Y, z = v.Z }, look = { x = lk.X, z = lk.Z },
           hp = hum.Health, maxHp = hum.MaxHealth, dead = hum.Health <= 0,
           action = action, attacking = attacking,
@@ -2649,6 +2794,40 @@ local function buildUI()
     Callback = function(v) Settings.HighlightTarget = v and true or false; if not v then updateHighlight(nil) end end })
   UI.nearby = Targets:Paragraph({ Title = "Nearby", Desc = "-" })
 
+  -- FRIENDS
+  local Friends = Window:Tab({ Title = "Friends", Icon = "users" })
+  Friends:Paragraph({ Title = "Friends are safe",
+    Desc = "The AI never targets or locks onto a friend, and holds any M1, move or Awakening that would hit a friend standing near its target." })
+  Friends:Toggle({ Title = "Never attack friends", Desc = "Off = friends are treated like everyone else",
+    Value = Settings.ProtectFriends, Callback = function(v)
+      Settings.ProtectFriends = v and true or false
+      if UI.friends then pcall(function() UI.friends:SetDesc(friendsText()) end) end
+    end })
+  UI.friendPick = Friends:Dropdown({ Title = "Player", Desc = "Someone in this server", Values = playerNames(), AllowNone = true,
+    Callback = function(v)
+      if type(v) == "table" then v = v[1] or v.Title end
+      Settings.FriendPick = v
+    end })
+  Friends:Button({ Title = "Add as friend", Callback = function()
+    if Settings.FriendPick then setFriend(Settings.FriendPick, true) else notify("Undying Hero AI", "Pick a player first") end
+  end })
+  Friends:Button({ Title = "Remove from friends", Callback = function()
+    if Settings.FriendPick then setFriend(Settings.FriendPick, false) else notify("Undying Hero AI", "Pick a player first") end
+  end })
+  Friends:Button({ Title = "Friend my current target", Desc = "Whoever the AI is locked onto right now",
+    Callback = friendCurrentTarget })
+  Friends:Keybind({ Title = "Friend-target key", Desc = "Press to friend whoever the AI is locked onto",
+    Value = Settings.FriendKey, Callback = friendCurrentTarget })
+  Friends:Toggle({ Title = "My Roblox friends count as friends", Desc = "Checks each player against your Roblox friends list",
+    Value = Settings.RobloxFriendsAreFriends, Callback = function(v) Settings.RobloxFriendsAreFriends = v and true or false end })
+  Friends:Button({ Title = "Clear all friends", Callback = function()
+    Settings.Friends = {}
+    saveFriends()
+    if UI.friends then pcall(function() UI.friends:SetDesc(friendsText()) end) end
+    notify("Undying Hero AI", "Friends list cleared")
+  end })
+  UI.friends = Friends:Paragraph({ Title = "Friends", Desc = friendsText() })
+
   -- DEBUG
   local Debug = Window:Tab({ Title = "Debug", Icon = "bug" })
   Debug:Toggle({ Title = "Overlay above my character", Value = Settings.Overlay,
@@ -2679,8 +2858,10 @@ if not Window then
     if processed or input.UserInputType ~= Enum.UserInputType.Keyboard then return end
     if input.KeyCode == Enum.KeyCode[Settings.ToggleKey] then setEnabled(not State.enabled) end
     if input.KeyCode == Enum.KeyCode[Settings.FightKey] then setFightMode(not brain.cfg.fightMode) end
+    if input.KeyCode == Enum.KeyCode[Settings.FriendKey] then friendCurrentTarget() end
   end))
-  notify("Undying Hero AI", "Loaded without WindUI. " .. Settings.ToggleKey .. " = AI, " .. Settings.FightKey .. " = fight mode")
+  notify("Undying Hero AI", "Loaded without WindUI. " .. Settings.ToggleKey .. " = AI, " .. Settings.FightKey .. " = fight mode, "
+    .. Settings.FriendKey .. " = friend the current target")
 end
 
 --------------------------------------------------------------------------------
@@ -2713,6 +2894,8 @@ end))
 
 local function refreshPlayers()
   if UI.playerDropdown then pcall(function() UI.playerDropdown:Refresh(playerNames()) end) end
+  if UI.friendPick then pcall(function() UI.friendPick:Refresh(playerNames()) end) end
+  if UI.friends then pcall(function() UI.friends:SetDesc(friendsText()) end) end
 end
 track(Players.PlayerAdded:Connect(refreshPlayers))
 track(Players.PlayerRemoving:Connect(function(p)
@@ -2738,7 +2921,9 @@ track(RunService.Heartbeat:Connect(function(dt)
         local r = c and c:FindFirstChild("HumanoidRootPart")
         if p ~= LocalPlayer and r then
           local d = (r.Position - root.Position).Magnitude
-          if d <= brain.cfg.detectRadius then rows[#rows + 1] = string.format("%s  %.0f studs", p.Name, d) end
+          if d <= brain.cfg.detectRadius then
+            rows[#rows + 1] = string.format("%s  %.0f studs%s", p.Name, d, isFriend(p) and "  (friend)" or "")
+          end
         end
       end
       UI.nearby:SetDesc(#rows > 0 and table.concat(rows, "\n") or "Nobody within " .. brain.cfg.detectRadius .. " studs")
@@ -2759,6 +2944,6 @@ end
 
 genv.UndyingHeroAI = {
   Brain = Brain, brain = brain, Settings = Settings, State = State, AnimDB = AnimDB, Input = Input,
-  SetEnabled = setEnabled, SetFightMode = setFightMode, Destroy = destroy,
+  SetEnabled = setEnabled, SetFightMode = setFightMode, SetFriend = setFriend, Destroy = destroy,
 }
 notify("Undying Hero AI", "Loaded v" .. Brain.VERSION .. "  |  RightShift = menu")

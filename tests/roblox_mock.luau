@@ -238,6 +238,10 @@ function LocalPlayer:GetNetworkPing() return 0.08 end
 PlayerList = { LocalPlayer }
 local Players_ = { LocalPlayer = LocalPlayer, PlayerAdded = Signal(), PlayerRemoving = Signal() }
 function Players_:GetPlayers() return { table.unpack(PlayerList) } end
+function Players_:FindFirstChild(n)
+  for _, p in ipairs(PlayerList) do if p.Name == n then return p end end
+  return nil
+end
 function Players_:GetPlayerFromCharacter(m)
   for _, p in ipairs(PlayerList) do if p.Character == m then return p end end
   return nil

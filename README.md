@@ -12,6 +12,19 @@ Everything that runs in Roblox is one file: **`UndyingHeroAI.lua`**.
 - **Detects nearby players and NPCs.** It reads their position, velocity, HP, animations and block/ragdoll state.
 - **Has a fight mode.** It locks the camera onto a target and fights it. With fight mode off, it only defends.
 - **WindUI window** with an on/off switch. `RightShift` shows or hides the window, `P` switches the AI on or off, and `K` switches fight mode. All three keys can be rebound.
+- **Friends list.** Players you mark as friends are never targeted, never locked onto, and never hit by accident (see below).
+
+## Friends
+
+Open the **Friends** tab in the WindUI window:
+
+- **Player** dropdown, then **Add as friend** or **Remove from friends**.
+- **Friend my current target**, or press `L`: marks whoever the AI is locked onto right now. It drops them and moves to the next enemy.
+- **Never attack friends**: the master switch. Turn it off and friends are treated like everyone else; the list is kept.
+- **My Roblox friends count as friends**: also protects everyone on your Roblox friends list.
+- **Clear all friends** empties the list.
+
+A friend is never a target or a threat. If a friend stands next to the enemy, the AI holds any M1, move or Awakening that would hit them too, and attacks once the friend is clear. The list is saved to `UndyingHeroAI_friends.json` in the executor's workspace, when the executor supports `writefile`, so it comes back next time. From another script, use `getgenv().UndyingHeroAI.SetFriend("Name", true)`.
 
 ## How it decides
 
@@ -122,8 +135,8 @@ Latest results, at 90 ms simulated ping:
 
 | Check | Result |
 |---|---|
-| Brain spec (Luau) | 38 passed, 0 failed |
-| Roblox runtime smoke test | 32 passed, 0 failed |
+| Brain spec (Luau) | 84 passed, 0 failed |
+| Roblox runtime smoke test | 41 passed, 0 failed |
 | Normal gauntlet, 12 seeds (the test requires all wins) | 12 of 12 won; 32 of 32 in longer runs |
 | Hard gauntlet (full-strength bots plus a 3-bot boss squad) | about 20 of 32 won |
 | Brain cost | about 0.4 ms per update in Fengari |
