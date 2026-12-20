@@ -139,9 +139,15 @@ end
 
 -- 11. awakening when the bar is full
 do
-  local b = Brain.new({ seed = 11 })
+  local b = Brain.new({ seed = 11, expUndyingInsurance = false })
   local it = b:update(snap(0, me({ ult = 100 }), { foe(1, 0, -10) }), 0.05)
   check("awaken at 100", it.ult == true and it.state == "AWAKEN", it.state)
+  -- Undying insurance: hold the bar at high HP, spend it when HP gets low
+  local b2 = Brain.new({ seed = 11, useSkills = false, autoDash = false })
+  local held = b2:update(snap(0, me({ ult = 100 }), { foe(1, 0, -10) }), 0.05)
+  check("insurance holds ult at full hp", held.ult ~= true, held.state)
+  local spent = b2:update(snap(0.5, me({ ult = 100, hp = 35 }), { foe(1, 0, -10) }), 0.05)
+  check("insurance spends ult at low hp", spent.ult == true, spent.state)
 end
 
 -- 12. anticipation pre-blocks a rhythmic attacker
@@ -211,7 +217,7 @@ end
 
 -- 17. hit gate refuses a hopeless long shot
 do
-  local b = Brain.new({ seed = 17, hitGate = 0.99, expBandit = false, autoDash = false, aggression = 1 })
+  local b = Brain.new({ seed = 17, hitGate = 0.99, expBandit = false, expEnemyModel = false, autoDash = false, aggression = 1 })
   local o = foe(1, 0, -40)
   b:update(snap(0, me(), { o }, { ping = 0.4 }), 0.05)
   local it = b:update(snap(0.05, me(), { foe(1, 6, -15, { vel = v(120, 0, 0) }) }, { ping = 0.4 }), 0.05)
@@ -225,6 +231,47 @@ do
   local tl = b:telemetry()
   check("telemetry", tl.stats and tl.version == Brain.VERSION)
   check("enemy report", b:enemyReport(1) ~= nil)
+end
+
+-- 19. trade check: their M1 windup is already showing, ours would land late -> guard
+do
+  local b = Brain.new({ seed = 19, expBandit = false, autoCounter = false, reactionTime = 0.5 })
+  b:update(snap(0, me(), { foe(1, 0, -3, { action = "m1", attacking = true, attackKind = "melee", attackRange = 5 }) }, { ping = 0.1 }), 0.05)
+  local it = b:update(snap(0.03, me(), { foe(1, 0, -3, { action = "m1", attacking = true, attackKind = "melee", attackRange = 5 }) }, { ping = 0.1 }), 0.05)
+  check("trade check blocks instead of swinging", it.block and not it.m1, it.state .. " " .. tostring(it.reason))
+end
+
+-- 20. move confirmation: a press that never became a move is refunded
+do
+  local b = Brain.new({ seed = 20, expBandit = false, autoDash = false, aggression = 1, expHitGate = false })
+  local function self2(t) local m = me(t); m.busyKnown = true; m.actionAt = -10; return m end
+  local fired = nil
+  for i = 0, 10 do
+    local it = b:update(snap(i * 0.05, self2(), { foe(1, 0, -14) }), 0.05)
+    if it.skill then fired = it.skill; break end
+  end
+  check("skill pressed", fired ~= nil)
+  local key = fired and b.kit.moves[fired].key
+  local before = key and b.ready[key] or 0
+  b:update(snap(1.0, self2(), { foe(1, 0, -14) }), 0.05)
+  check("dropped press refunded", key ~= nil and (b.ready[key] or 0) < before and (b.stats.dropped or 0) >= 1, b.stats.dropped)
+end
+
+-- 21. wake-up guard: hold block while stunned next to an enemy
+do
+  local b = Brain.new({ seed = 21 })
+  local m = me(); m.stunned = true
+  local it = b:update(snap(0, m, { foe(1, 0, -3) }), 0.05)
+  check("wake-up guard holds block while stunned", it.block == true and it.state == "RECOVER", it.state)
+end
+
+-- 22. routes degrade to a full string when the extenders are on cooldown
+do
+  local b = Brain.new({ seed = 22 })
+  for _, mv in ipairs(b.kit.moves) do b.ready[mv.key] = 999 end
+  check("route falls back to short", b:_routeFor(me(), true) == "short")
+  b.ready = {}
+  check("dump when their evasive is down", b:_routeFor(me(), false) == "dump")
 end
 
 print(string.format("brain spec: %d passed, %d failed", passed, failed))

@@ -105,6 +105,8 @@ Brain.KITS = {
   UndyingHero = {
     name = "Undying Hero",
     m1Range = 5.5, m1Windup = 0.12, m1Interval = 0.34, comboLength = 4, comboReset = 1.1,
+    stringCooldown = 1.0,  -- M1s lock out for about a second after the 4th hit
+    finisherTime = 0.45,   -- the 4th M1's animation (the lockout starts after it)
     moves = {
       { key = "b1", slot = 1, name = "Grave Maker",   cd = 16,   windup = 0.38, range = 7.5, lock = 1.3,
         unblockable = true, hitsRagdoll = true, melee = true, aoe = true },
@@ -123,7 +125,7 @@ Brain.KITS = {
       { key = "a3", slot = 3, name = "Devastation",    cd = 27, windup = 0.45, range = 40, lock = 1.8,
         closeRange = 8, projectileSpeed = 140 },
       { key = "a4", slot = 4, name = "Phantom Frenzy", cd = 17, windup = 0.20, range = 14, lock = 1.5,
-        chargeSpeed = 60, unblockable = true, melee = true },
+        chargeSpeed = 60, unblockable = true, melee = true, iframes = true },
     },
     awakenDuration = 50,
   },
@@ -143,27 +145,29 @@ Brain.TACTICS = {
   { name = "counterfish", dist = 6.0,  aggr = 0.5,  poke = 0.2  },
 }
 
--- Combo routes. Steps: {"m1"} | {"wait", s} | {"dash", dir} | {"skill", slot}
+-- Combo routes. Steps: {"m1"} | {"wait", s} | {"dash", dir} | {"skill", slot, fallbackSlot}
+-- M1 steps that can't happen (ragdolled target, string cooldown) are skipped,
+-- so every route ends on a skill instead of dead inputs.
 Brain.ROUTES = {
   short    = { {"m1"}, {"m1"}, {"m1"}, {"m1"} },
-  -- "Twisted" tech: after the 4th M1, wait a beat and front dash to catch them from below.
-  twisted  = { {"m1"}, {"m1"}, {"m1"}, {"m1"}, {"wait", 0.18}, {"dash", "front"},
-               {"m1"}, {"m1"}, {"m1"}, {"m1"} },
-  -- Full dump: only when their evasive is down. Twisted -> Grave Maker loop -> Blast Breaker.
-  dump     = { {"m1"}, {"m1"}, {"m1"}, {"m1"}, {"wait", 0.18}, {"dash", "front"},
-               {"m1"}, {"m1"}, {"m1"}, {"skill", 1}, {"wait", 0.25}, {"dash", "front"},
-               {"m1"}, {"m1"}, {"m1"}, {"m1"}, {"skill", 2} },
-  -- Guard break: unblockable Grave Maker, dash in, string.
-  breaker  = { {"skill", 1}, {"wait", 0.25}, {"dash", "front"}, {"m1"}, {"m1"}, {"m1"}, {"m1"} },
-  awakened = { {"m1"}, {"m1"}, {"m1"}, {"skill", 1}, {"wait", 0.2}, {"skill", 4}, {"skill", 3} },
+  -- "Twisted" tech: after the 4th M1, wait a beat and front dash to catch them
+  -- from below, then extend with a skill while they're still stunned.
+  twisted  = { {"m1"}, {"m1"}, {"m1"}, {"m1"}, {"wait", 0.18}, {"dash", "front"}, {"skill", 1, 3} },
+  -- Full dump: only when their evasive is down (nothing can break it).
+  -- 3 M1s -> Grave Maker loop -> dash catch -> 3 M1s -> Point Blank / Blast Breaker.
+  dump     = { {"m1"}, {"m1"}, {"m1"}, {"skill", 1}, {"wait", 0.3}, {"dash", "front"},
+               {"m1"}, {"m1"}, {"m1"}, {"skill", 3, 2} },
+  -- Guard break: unblockable Grave Maker, dash catch, string, finisher.
+  breaker  = { {"skill", 1}, {"wait", 0.3}, {"dash", "front"}, {"m1"}, {"m1"}, {"m1"}, {"skill", 3, 2} },
+  awakened = { {"m1"}, {"m1"}, {"m1"}, {"skill", 1, 2}, {"wait", 0.2}, {"skill", 4}, {"skill", 3} },
 }
 
 Brain.DEFAULTS = {
   enabled = true, fightMode = true, kit = "UndyingHero", seed = 1337,
   detectRadius = 160, engageRadius = 140,
   aggression = 0.85,       -- 0..1
-  reactionTime = 0.12,     -- seconds before reacting to a seen attack
-  reactChance = 0.93,      -- chance to notice any single attack (humanizer)
+  reactionTime = 0.07,     -- seconds before reacting to a seen attack (raise to humanize)
+  reactChance = 0.96,      -- chance to notice any single attack (humanizer)
   autoBlock = true, autoCounter = true, autoDash = true, autoEvasive = true,
   useSkills = true, useUltimate = true, useTechs = true,
   ultBlind = false,        -- host can't read the ult bar: probe G periodically
@@ -173,9 +177,15 @@ Brain.DEFAULTS = {
   assumedEnemyReach = 7.0, enemyWalkSpeed = 16, selfWalkSpeed = 16, dashDecay = 6,
   extraLead = 0.0,         -- extra prediction lead (s): Roblox interpolation buffer etc.
   estDps = 9, hitGate = 0.45, banditC = 0.8, episodeLength = 8, minRagdollTime = 0.45,
+  enemyWindup = 0.2,       -- typical M1 windup of opponents (trade check)
+  tradeCheck = true,       -- never swing into a swing that lands first
+  emergencyUlt = true,     -- awaken defensively when hurt or pressured
+  safeWindup = false,      -- also refuse slow moves on free targets in reach (too passive)
   -- experimental systems
   expPrediction = true, expHitGate = true, expEnemyModel = true, expAnticipation = true,
   expBandit = true, expDangerField = true, expWallRouting = true, expTTKTargeting = true,
+  expMeatShield = true,    -- FFA positioning: the target screens the others' shots
+  expUndyingInsurance = true, insuranceHp = 0.45,  -- hold the ult so the revive is live at low HP
 }
 
 --------------------------------------------------------------------------------
@@ -221,6 +231,7 @@ function Brain:reset()
   self.unstickUntil = 0
   self.prevMoveX, self.prevMoveZ = 0, 0
   self.lastSkill = nil
+  self.pending = nil
   self.episode = nil
   self.ultTryAt = 0
   self.myLastHp = nil
@@ -455,6 +466,74 @@ function Brain:_pHit(me, px, pz, sigma, range)
   return phi((range + 1.0 - d) / math.max(sigma, 0.2))
 end
 
+-- Trade check: returns the foe whose visible melee windup will connect before
+-- an M1 we press now could (their start was ~half a ping before we saw it).
+function Brain:_fasterSwing(foes, now, lat)
+  local ours = lat * 0.5 + self.kit.m1Windup
+  for i = 1, #foes do
+    local o = foes[i]
+    if o.attacking and not o.ragdolled and not o.stunned and o._facing > 0.25 then
+      local kind = o.attackKind or "melee"
+      if (kind == "melee" or kind == "ult") and o._d <= (o.attackRange or self.cfg.assumedEnemyReach) + 1.5 then
+        local seen = now - (o._m.actT or now)
+        local theirs = self.cfg.enemyWindup - seen - lat * 0.5
+        if theirs > -0.05 and ours >= theirs - 0.02 then return o end
+      end
+    end
+  end
+  return nil
+end
+
+-- Wake-up guard: hold block while stunned/ragdolled so the guard is already up
+-- on the first frame we can act again (the follow-up string hits a block).
+function Brain:_wakeGuard(it, foes, now)
+  if not self.cfg.autoBlock then self.blocking = false; return end
+  local close = false
+  for i = 1, #foes do
+    if foes[i]._d < 10 and not foes[i].ragdolled then close = true; break end
+  end
+  if not close then self.blocking = false; return end
+  it.block = true
+  if not self.blocking then
+    self.blocking = true
+    self.blockStart = now
+  end
+  self.blockUntil = now + 0.3
+end
+
+-- Move confirmation: a key press only counts once our own character is seen
+-- moving. If the press was eaten (stunned when it arrived, lag, server-side
+-- cooldown) we refund the cooldown and drop the animation lock instead of
+-- standing still for a whole move's worth of time. Needs a host that reports
+-- me.busy (busyKnown = true).
+function Brain:_confirmPending(me, now, lat)
+  local p = self.pending
+  if not p then return end
+  if not me.busyKnown then self.pending = nil; return end
+  local started
+  if me.actionAt then started = me.actionAt >= p.t - 0.02 else started = me.busy end
+  if started then
+    self.pending = nil
+    return
+  end
+  local disabled = (me.stunned or me.ragdolled) and now - p.t > 0.02
+  if disabled or now - p.t > lat + 0.22 then
+    if p.kind == "m1" then
+      -- the swing never happened: rewind the string and the route step
+      self.combo = p.combo
+      self.ready.m1string = p.prevString
+      self.lastM1 = p.prevLast
+      if self.route and self.route == p.route and p.routeI then self.route.i = p.routeI end
+    else
+      self.ready[p.key] = p.prevReady
+    end
+    if self.lockUntil > now then self.lockUntil = now end
+    self.pending = nil
+    self.stats.dropped = (self.stats.dropped or 0) + 1
+    self:_log("dropped", p.name)
+  end
+end
+
 function Brain:_latency(snap)
   local p = tonumber(snap.ping) or 0
   if p > 2 then p = p / 1000 end      -- tolerate milliseconds
@@ -633,6 +712,11 @@ function Brain:_pickTarget(foes)
         local threat = 1 + clamp(o._m.dmgToMe / 20, 0, 2)
         if o.attacking and o._facing > 0.3 then threat = threat + 1.5 end
         if o._d < 10 then threat = threat + 0.5 end
+        if o._d < 6 then threat = threat + 1.0 end
+        -- engagement: who is actually fighting me right now
+        if self.now - (o._m.lastHitMeT or -100) < 2.5 then threat = threat + 1.5 end
+        local closing = -(o._m.vx * o._ux + o._m.vz * o._uz)   -- + = coming at me
+        if closing > 4 then threat = threat + 0.8 elseif closing < -4 and o._d > 8 then threat = threat * 0.7 end
         s = ttk / threat
         if o.id == self.targetId then s = s * 0.6 end
         if o.ragdolled then s = s * 1.15 end
@@ -743,25 +827,54 @@ function Brain:_facing(it, me)
   return 0, -1
 end
 
+function Brain:_canM1(now)
+  return now - self.lastM1 >= self.kit.m1Interval and now >= (self.ready.m1string or 0)
+end
+
 function Brain:_m1(it, now)
   if now - self.lastM1 > self.kit.comboReset then self.combo = 0 end
+  local p = { kind = "m1", t = now, name = "M1", combo = self.combo, prevString = self.ready.m1string or 0,
+              prevLast = self.lastM1, route = self.route, routeI = self.route and self.route.i }
+  self.pending = p
   it.m1 = true
   self.lastM1 = now
   self.combo = self.combo + 1
-  self.lockUntil = now + 0.08
+  if self.combo >= (self.kit.comboLength or 4) then
+    -- the string is done: M1 is on cooldown until the lockout ends
+    self.combo = 0
+    self.ready.m1string = now + (self.lat or 0) * 0.5 + (self.kit.finisherTime or 0.45)
+                          + (self.kit.stringCooldown or 1.0) + 0.03
+  end
+  -- stay "busy" until a snapshot can show whether the swing started
+  self.lockUntil = now + math.max(0.08, (self.lat or 0) + 0.05)
   self.stats.m1 = self.stats.m1 + 1
 end
 
 function Brain:_dash(it, dir, key, cd)
   it.dash = dir
   self:_spend(key, cd)
-  self.lockUntil = self.now + 0.22
+  self.lockUntil = self.now + math.max(0.22, (self.lat or 0) + 0.05)
   self.stats.dash = self.stats.dash + 1
 end
 
-function Brain:_useSkill(it, me, slot, moves, aimX, aimZ, why)
+-- Commit safety: a slow move is only thrown when it can't be beaten by a
+-- quick swing during its windup, and a blockable one never into a raised guard.
+function Brain:_safeCommit(mv, tgt)
+  if not self.cfg.tradeCheck or not tgt or mv.counter or mv.iframes then return true end
+  if tgt.stunned or tgt.ragdolled then return true end
+  if tgt.blocking and not (mv.unblockable or mv.breaksGuard) then return false end
+  if self.cfg.safeWindup and (mv.windup or 0) >= 0.15 and tgt._d ~= nil and tgt._d <= 7.5 and not tgt.recovering then return false end
+  return true
+end
+
+function Brain:_useSkill(it, me, slot, moves, aimX, aimZ, why, force)
   local mv = moves[slot]
+  if not force and not self:_safeCommit(mv, self._tgt) then
+    self.stats.unsafeSkips = (self.stats.unsafeSkips or 0) + 1
+    return false
+  end
   it.skill = slot
+  self.pending = { kind = "skill", key = mv.key, t = self.now, prevReady = self.ready[mv.key] or 0, name = mv.name }
   self:_spend(mv.key, mv.cd)
   self.lockUntil = self.now + mv.lock
   self.lastSkill = { slot = slot, key = mv.key, t = self.now }
@@ -771,6 +884,7 @@ function Brain:_useSkill(it, me, slot, moves, aimX, aimZ, why)
     self.stats.predictedShots = self.stats.predictedShots + 1
   end
   self:_log("skill", mv.name .. (why and (" (" .. why .. ")") or ""))
+  return true
 end
 
 -- Gate a committal move on hit probability (experimental). Returns ok, x, z, p.
@@ -810,6 +924,24 @@ end
 --------------------------------------------------------------------------------
 -- COMBO ROUTES
 --------------------------------------------------------------------------------
+-- Picks the combo route that its cooldowns can actually finish. A route whose
+-- extenders are all on cooldown degrades to a full 4-hit string (knockback)
+-- instead of 3 M1s and a pause the enemy can punish.
+function Brain:_routeFor(me, evasiveUp)
+  local cfg, kit = self.cfg, self.kit
+  local function rdy(list, i)
+    local mv = list[i]
+    return mv ~= nil and cfg.useSkills and self:_isReady(mv.key, me)
+  end
+  if me.awakened then
+    if rdy(kit.awakened, 1) or rdy(kit.awakened, 2) then return "awakened" end
+    return "short"
+  end
+  if cfg.expEnemyModel and not evasiveUp and rdy(kit.moves, 1) then return "dump" end
+  if cfg.useTechs and self:_isReady("front", me) and (rdy(kit.moves, 1) or rdy(kit.moves, 3)) then return "twisted" end
+  return "short"
+end
+
 function Brain:_startRoute(name, tgt, now)
   self.route = { name = name, steps = Brain.ROUTES[name], i = 1, t = now, id = tgt.id, stepT = now }
   self.stats.routes = self.stats.routes + 1
@@ -838,11 +970,20 @@ function Brain:_runRoute(it, me, tgt, moves, free, now, lat)
       r.stepT = now
     end
   elseif kind == "m1" then
+    if tgt.blocking and not tgt.stunned and not tgt.ragdolled then
+      -- they got their guard up mid-route: stop feeding the block
+      self.route = nil
+      return "abort"
+    end
     if tgt.ragdolled then
       -- M1s can't touch a ragdolled body: skip to the next extender
       while r.steps[r.i] and r.steps[r.i][1] == "m1" do r.i = r.i + 1 end
       r.stepT = now
-    elseif tgt._d <= kit.m1Range + 0.8 and now - self.lastM1 >= kit.m1Interval then
+    elseif now < (self.ready.m1string or 0) then
+      -- string cooldown: jump to the next extender
+      while r.steps[r.i] and r.steps[r.i][1] == "m1" do r.i = r.i + 1 end
+      r.stepT = now
+    elseif tgt._d <= kit.m1Range + 0.8 and self:_canM1(now) then
       self:_m1(it, now)
       r.i = r.i + 1
       r.stepT = now
@@ -856,10 +997,21 @@ function Brain:_runRoute(it, me, tgt, moves, free, now, lat)
     r.i = r.i + 1
     r.stepT = now
   elseif kind == "skill" then
-    local mv = moves[st[2]]
-    if mv and cfg.useSkills and self:_isReady(mv.key, me) and tgt._d <= mv.range + 1 then
+    -- a route skill is an extender: only throw it into a combo (stunned / downed /
+    -- in endlag), an unblockable into a guard, or a move with its own i-frames
+    local open = tgt.stunned or tgt.ragdolled or tgt.recovering
+    local slot = nil
+    for j = 2, #st do
+      local mv = moves[st[j]]
+      if not slot and mv and cfg.useSkills and self:_isReady(mv.key, me) and tgt._d <= mv.range + 1
+         and (open or mv.iframes or (tgt.blocking and (mv.unblockable or mv.breaksGuard)) or not cfg.tradeCheck) then
+        slot = st[j]
+      end
+    end
+    if slot then
+      local mv = moves[slot]
       local px, pz = self:_predict(tgt, tgt._m, lat + (mv.windup or 0))
-      self:_useSkill(it, me, st[2], moves, px, pz, r.name)
+      self:_useSkill(it, me, slot, moves, px, pz, r.name)
     end
     r.i = r.i + 1
     r.stepT = now
@@ -966,7 +1118,7 @@ function Brain:_defend(it, me, foes, threat, free, now, lat)
       local gm = kit.moves[1]
       if near >= 1 and cfg.useSkills and not me.awakened and self:_isReady(gm.key, me) then
         self.blocking = false
-        self:_useSkill(it, me, 1, kit.moves, nil, nil, "breakout")
+        self:_useSkill(it, me, 1, kit.moves, nil, nil, "breakout", true)
         self:_setState(it, "BREAKOUT", "AoE out of a long block")
         return true
       end
@@ -1077,7 +1229,11 @@ function Brain:_approach(it, me, tgt, free, now, lat, moves, tactic)
       end
     else
       local pb, bb = moves[3], moves[2]
-      if d >= 6 and d <= pb.range and self:_isReady(pb.key, me) and self.rand() < aggr then
+      local pbChance = aggr
+      if cfg.expEnemyModel and self:_up(tgt._m, "side") and not tgt.stunned and not tgt.recovering then
+        pbChance = aggr * 0.3   -- they'd just side dash a raw charge
+      end
+      if d >= 6 and d <= pb.range and self:_isReady(pb.key, me) and self.rand() < pbChance then
         local ok, px, pz = self:_gate(me, tgt, pb, lat)
         if ok then
           self:_useSkill(it, me, 3, moves, px, pz, "charge in")
@@ -1121,8 +1277,13 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
   it._desired = tactic.dist
   it.enemy = { evasiveUp = evasiveUp, counterUp = counterUp and true or false, dashUp = self:_up(m, "dash") }
 
-  -- awaken when the bar is full
-  if free and cfg.useUltimate and not me.awakened and d < 30 and self:_ultReady(me, now) then
+  -- awaken when the bar is full (with Undying insurance: hold it for the low-HP
+  -- moment so the death-awakening revive is live when it matters, or for a boss)
+  if me.ult ~= nil and me.ult < 100 then self.ultFullSince = nil
+  elseif me.ult ~= nil and not self.ultFullSince then self.ultFullSince = now end
+  local heldLong = self.ultFullSince ~= nil and now - self.ultFullSince > 25   -- don't sit on it forever
+  local holdUlt = cfg.expUndyingInsurance and hpFrac >= cfg.insuranceHp and not heldLong
+  if free and cfg.useUltimate and not me.awakened and d < 30 and not holdUlt and self:_ultReady(me, now) then
     it.ult = true
     self:_spend("ult", 3)
     self.ultTryAt = now + cfg.ultRetryInterval
@@ -1132,6 +1293,24 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
     self:_log("ult", "awakening")
     self:_setState(it, "AWAKEN", "ultimate ready: Unkillable")
     return
+  end
+
+  -- trade check: someone's swing is already coming and lands before ours would
+  if cfg.tradeCheck and cfg.autoBlock and not me.busy then
+    local fast = self:_fasterSwing(foes, now, lat)
+    if fast then
+      self.route = nil
+      it.block = true
+      if not self.blocking then
+        self.blocking = true
+        self.blockStart = now
+        self.stats.block = self.stats.block + 1
+      end
+      self.blockUntil = now + 0.2
+      self.stats.tradesAvoided = (self.stats.tradesAvoided or 0) + 1
+      self:_setState(it, "BLOCK", "their swing lands first: guard, then punish")
+      return
+    end
   end
 
   if hpFrac < cfg.retreatHp and not me.awakened then
@@ -1161,10 +1340,7 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
   local recent = now - m.lastActionEnd < 0.3 and m.lastEndedAct ~= nil
                  and (ATTACK[m.lastEndedAct] or m.lastEndedAct == "counter")
   if free and d < 8.5 and not tgt.ragdolled and (tgt.recovering or recent) then
-    local r = "twisted"
-    if not evasiveUp and self:_isReady(kit.moves[1].key, me) then r = "dump" end
-    if me.awakened then r = "awakened" end
-    if not cfg.useTechs and r == "twisted" then r = "short" end
+    local r = self:_routeFor(me, evasiveUp)
     self:_startRoute(r, tgt, now)
     self.stats.punishes = self.stats.punishes + 1
     self:_runRoute(it, me, tgt, moves, free, now, lat)
@@ -1226,25 +1402,14 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
         self:_setState(it, "GUARDBREAK", "side dash around their guard")
         return
       end
-      if now - self.lastM1 >= kit.m1Interval then self:_m1(it, now) end
+      if self:_canM1(now) then self:_m1(it, now) end
     end
     self:_setState(it, "GUARDBREAK", "chipping guard")
     return
   end
 
   if free then
-    local r
-    if me.awakened then
-      r = "awakened"
-    elseif not cfg.expEnemyModel then
-      if cfg.useTechs then r = "twisted" else r = "short" end
-    elseif not evasiveUp and cfg.useSkills and self:_isReady(kit.moves[1].key, me) then
-      r = "dump"
-    elseif cfg.useTechs then
-      r = "twisted"
-    else
-      r = "short"
-    end
+    local r = self:_routeFor(me, evasiveUp)
     self:_startRoute(r, tgt, now)
     self:_runRoute(it, me, tgt, moves, free, now, lat)
     if r == "dump" then
@@ -1295,6 +1460,16 @@ function Brain:_navigate(it, me, tgt, foes, desired, projectiles, now)
             local r = (o.attackRange or cfg.assumedEnemyReach) + 1.5
             if od < r then s = s - (r - od) * 1.6 end
           end
+        end
+        if cfg.expMeatShield and o ~= tgt and o._d < 45 then
+          -- free-for-all body blocking: keep our target between us and the
+          -- others so their shots and AoE land on it, and never let anyone
+          -- stand behind us
+          local ax, az = unit(tx - px, tz - pz)
+          local bx, bz, bd = unit(o.pos.x - px, o.pos.z - pz)
+          local c = ax * bx + az * bz
+          if bd > dd + 1 then s = s + clamp((c - 0.75) * 6, 0, 1.5) end
+          if bd < 20 and c < 0 then s = s + c * 0.8 end
         end
       end
       for j = 1, #plist do
@@ -1389,11 +1564,14 @@ function Brain:update(snap, dt)
   end
 
   local lat = self:_latency(snap)
+  self.lat = lat
+  self:_confirmPending(me, now, lat)
   local foes = self:_perceive(snap, me, now)
   self:_trackDamage(me, foes, now)
   local threat = self:_threat(foes, snap.projectiles, me, now)
   local tgt = nil
   if cfg.fightMode then tgt = self:_pickTarget(foes) end
+  self._tgt = tgt
   self.targetId = tgt and tgt.id or nil
   it.targetId = self.targetId
   local tactic = self:_episode(tgt, me, now)
@@ -1422,15 +1600,39 @@ function Brain:update(snap, dt)
       self:_log("evasive", "ragdoll cancel")
       self:_setState(it, "RECOVER", "evasive out of ragdoll")
     else
+      self:_wakeGuard(it, foes, now)
       self:_setState(it, "RECOVER", "ragdolled")
     end
     return self:_finish(it, me, foes, tgt, snap, now)
   end
   if me.stunned then
     self.route = nil
-    self.blocking = false
+    self:_wakeGuard(it, foes, now)
     self:_setState(it, "RECOVER", "stunned")
     return self:_finish(it, me, foes, tgt, snap, now)
+  end
+
+  -- Emergency awakening: when hurt or under fire, the ult is a defensive tool
+  -- too (its startup is protected and Undying's death awakening needs it active).
+  if cfg.emergencyUlt and cfg.useUltimate and not me.awakened and not me.busy and now >= self.lockUntil and self:_ultReady(me, now) then
+    local hpFrac = 1
+    if me.hp and me.maxHp and me.maxHp > 0 then hpFrac = me.hp / me.maxHp end
+    local pressured = threat ~= nil or self.blocking
+    local limit = 0.55
+    if cfg.expUndyingInsurance then limit = cfg.insuranceHp end
+    if hpFrac < limit or (pressured and foes[1] and foes[1]._d < 12 and not cfg.expUndyingInsurance) then
+      it.ult = true
+      it.block = false
+      self.blocking = false
+      self:_spend("ult", 3)
+      self.ultTryAt = now + cfg.ultRetryInterval
+      self.lockUntil = now + 1.2
+      self.stats.ult = self.stats.ult + 1
+      self.route = nil
+      self:_log("ult", "emergency awakening")
+      self:_setState(it, "AWAKEN", "awakening out of pressure")
+      return self:_finish(it, me, foes, tgt, snap, now)
+    end
   end
 
   if self:_defend(it, me, foes, threat, free, now, lat) then
@@ -1569,6 +1771,7 @@ local Settings = {
   Overlay = true,
   BrainHz = 30,
   AnimLogger = false,
+  ConfirmMoves = true,                -- experimental: refund presses that never became a move
   ToggleKey = "P",
   FightKey = "K",
   Keys = {
@@ -1919,11 +2122,15 @@ local function selfSnapshot(char, hum, root, t)
   local blocking = Input.held[Settings.Keys.Block] == true
   local stunned = (not rag) and hum.WalkSpeed < 1 and not blocking and (t - State.lastActionT) > 1.0
   local ult = readUlt(char)
+  local own = watchCharacter(char)
+  local acting = own.action ~= nil and own.action ~= "dash" and t < own.endT
   return {
     id = 0, pos = { x = p.X, y = p.Y, z = p.Z }, vel = { x = v.X, y = v.Y, z = v.Z }, look = { x = lk.X, z = lk.Z },
     hp = hum.Health, maxHp = hum.MaxHealth, ult = ult,
     awakened = flag(char, AWAKE_FLAGS) or State.awakenedUntil > t,
-    stunned = stunned, ragdolled = rag, busy = false, blocking = blocking, dead = hum.Health <= 0,
+    stunned = stunned, ragdolled = rag, busy = acting, actionAt = own.start,
+    busyKnown = Settings.ConfirmMoves and hum:FindFirstChildOfClass("Animator") ~= nil,
+    blocking = blocking, dead = hum.Health <= 0,
   }
 end
 
@@ -2389,7 +2596,11 @@ local function buildUI()
   brainSlider(Exp, "Exploration", "How much the learner experiments", "banditC", 0, 200, 5, 100)
   brainToggle(Exp, "Danger-field navigation", "Samples 17 moves and avoids predicted hit zones", "expDangerField")
   brainToggle(Exp, "Wall-combo routing", "Positions so knockback pins them into walls", "expWallRouting")
+  brainToggle(Exp, "Undying insurance", "Holds the awakening until HP is low (or a boss shows up) so the death-awakening revive is ready", "expUndyingInsurance")
+  brainToggle(Exp, "Meat-shield positioning", "TSB is free-for-all: keeps its target between itself and the others so their shots hit each other", "expMeatShield")
   brainToggle(Exp, "Time-to-kill targeting", "Focuses the target it can kill fastest relative to its threat", "expTTKTargeting")
+  Exp:Toggle({ Title = "Move confirmation", Desc = "Watches its own animations; a key press that never became a move (eaten by stun or lag) gets its cooldown refunded instead of idling",
+    Value = Settings.ConfirmMoves, Callback = function(v) Settings.ConfirmMoves = v and true or false end })
   Exp:Toggle({ Title = "Director camera", Desc = "Cinematic side-on framing for recording", Value = Settings.DirectorCam,
     Callback = function(v) Settings.DirectorCam = v and true or false; if not v then restoreCamera() end end })
   Exp:Button({ Title = "Forget learned data", Desc = "Reset enemy models and tactic stats",

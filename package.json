@@ -1,0 +1,15 @@
+{
+  "name": "undying-hero-ai-arena",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Test arena for UndyingHeroAI.lua: runs the Lua brain in Fengari against bot waves",
+  "scripts": {
+    "build": "node tools/extract_brain.mjs",
+    "test:lua": "bash tests/run_luau.sh",
+    "test:arena": "node tests/arena_headless.mjs",
+    "test": "npm run build && npm run test:lua && npm run test:arena"
+  },
+  "dependencies": {
+    "fengari": "0.1.4"
+  }
+}
