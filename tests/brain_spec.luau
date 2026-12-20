@@ -1036,5 +1036,106 @@ do
   check("slowed by the game: no stuck-jump", jumps == 0, jumps)
 end
 
+
+-- 39. sticky targets, counter stances, counter timing, dash combo, a swing from behind
+do
+  local function guess(id, x, z, t0, act, extra)
+    local e = { action = act or "m1", attacking = true, attackKind = "melee", attackRange = 6,
+                actionT = t0, actionSure = false, look = { x = 0, z = 1 } }
+    if extra then for k, val in pairs(extra) do e[k] = val end end
+    return foe(id, x, z, e)
+  end
+  -- (a) stays on the one it is fighting while someone else wanders closer
+  local b = Brain.new({ seed = 901, reactChance = 1, reactionTime = 0, useSkills = false })
+  local first = nil
+  for i = 0, 100 do
+    local t = i * 0.05
+    -- foe 2 drifts from 9 studs to 2.5 studs; foe 1 stays at 4
+    local it = b:update(snap(t, me(), { foe(1, 0, -4), foe(2, 9 - t * 1.3, 1, { look = { x = 1, z = 0 } }) }), 0.05)
+    first = first or it.targetId
+    if it.targetId ~= first then first = "switched at " .. t; break end
+  end
+  check("stays on its target when someone else comes closer", first == 1, first)
+  check("no target switches counted", (b.stats.switches or 0) == 0, b.stats.switches)
+  -- its target runs off and someone else is hitting it: now it switches
+  local b2 = Brain.new({ seed = 902, reactChance = 1, reactionTime = 0, useSkills = false })
+  b2:update(snap(0, me(), { foe(1, 0, -4), foe(2, 20, 0) }), 0.05)
+  local hp, sw = 100, nil
+  for i = 1, 40 do
+    local t = i * 0.05
+    hp = hp - 1
+    local m = me({ hp = hp })
+    local it = b2:update(snap(t, m, { foe(1, 0, -4 - t * 16), foe(2, 4, 0, { attacking = true, attackKind = "melee", attackRange = 6 }) }), 0.05)
+    if it.targetId == 2 then sw = t; break end
+  end
+  check("switches when its target has left and someone else is hitting it", sw ~= nil and sw <= 1.5, sw)
+
+  -- (b) a ready counter + a stand-still animation = a counter stance: hands off
+  local b3 = Brain.new({ seed = 903, reactChance = 1, reactionTime = 0, useSkills = false, autoDash = false, autoCounter = false })
+  local hits, sawBait = 0, false
+  for i = 0, 22 do
+    local t = i * 0.05
+    local it = b3:update(snap(t, me(), { guess(1, 0, -4, 0, "skill", { kit = "HeroHunter", attackRange = 9 }) }, { guessing = true }), 0.05)
+    if it.m1 or it.skill then hits = hits + 1 end
+    if it.state == "BAIT" then sawBait = true end
+  end
+  check("no hit thrown into a possible counter stance", hits == 0, hits)
+  check("waits the stance out", sawBait)
+  check("stance counted", (b3.stats.stancesRead or 0) == 1, b3.stats.stancesRead)
+  local resumed = false
+  for i = 27, 60 do
+    local it = b3:update(snap(i * 0.05, me(), { foe(1, 0, -4, { kit = "HeroHunter", look = { x = 0, z = 1 } }) }, { guessing = true }), 0.05)
+    if it.m1 then resumed = true end
+  end
+  check("attacks again once the stance is over", resumed)
+  -- a string in progress stops when they go into counter stance
+  local b4 = Brain.new({ seed = 904, reactChance = 1, reactionTime = 0, useSkills = false })
+  b4:update(snap(0, me(), { foe(1, 0, -3, { look = { x = 0, z = 1 }, stunned = true }) }), 0.05)
+  check("string started", b4.route ~= nil)
+  local c1 = b4:update(snap(0.4, me(), { foe(1, 0, -3, { look = { x = 0, z = 1 }, countering = true }) }), 0.05)
+  check("string dropped on a counter stance", c1.m1 ~= true and b4.route == nil and c1.state == "BAIT", c1.state)
+
+  -- (c) our own counter: thrown at a fresh swing in reach, not at a stale one
+  local b5 = Brain.new({ seed = 905, kit = "HeroHunter", reactChance = 1, reactionTime = 0 })
+  local f1 = b5:update(snap(0.05, me(), { guess(1, 0, -4, 0) }), 0.05)
+  check("fresh swing in reach: counter", f1.state == "COUNTER", f1.state .. " " .. f1.reason)
+  local b6 = Brain.new({ seed = 906, kit = "HeroHunter", reactChance = 1, reactionTime = 0 })
+  local f2 = b6:update(snap(0.28, me(), { guess(1, 0, -4, 0) }), 0.05)
+  check("swing already landing: guard, keep the counter", f2.state ~= "COUNTER" and f2.block == true, f2.state)
+  check("counter still ready", b6:_isReady(Brain.KITS.HeroHunter.moves[4].key, me()))
+
+  -- (d) a forward dash that lands is followed by punches and then a move
+  local b7 = Brain.new({ seed = 907, reactChance = 1, reactionTime = 0, juke = false, useSkills = false })
+  local pos, dashed, combo, m1s, skill = v(0, 3, 0), false, false, 0, false
+  for i = 0, 70 do
+    local t = i * 0.05
+    local stunned = dashed and true or false
+    local it = b7:update(snap(t, me({ pos = pos }), { foe(1, 0, -14, { look = { x = 0, z = 1 }, stunned = stunned }) }), 0.05)
+    if it.dash == "front" and not dashed then
+      dashed = true
+      pos = v(0, 3, -11)          -- the dash carries us to them
+      b7:configure({ useSkills = true })
+    else
+      pos = v(pos.x + it.move.x * 16 * 0.05, 3, pos.z + it.move.z * 16 * 0.05)
+    end
+    if b7.route and b7.route.name == "dashcombo" then combo = true end
+    if combo and it.m1 then m1s = m1s + 1 end
+    if combo and it.skill then skill = true end
+  end
+  check("opens with a forward dash from range", dashed)
+  check("dash landed: dash combo route", combo)
+  check("dash combo: three punches", m1s >= 3, m1s)
+  check("dash combo: ends with a move", skill)
+
+  -- (e) a swing from behind by someone else: side dash out instead of turning away from the target
+  local b8 = Brain.new({ seed = 908, reactChance = 1, reactionTime = 0, autoCounter = false, useSkills = false })
+  for i = 0, 3 do b8:update(snap(i * 0.05, me(), { foe(1, 0, -4), foe(2, 0, 9, { look = { x = 1, z = 0 } }) }), 0.05) end
+  b8.lockUntil = 0
+  local r = b8:update(snap(0.2, me(), { foe(1, 0, -4), foe(2, 0, 4, { attacking = true, attackKind = "melee", attackRange = 6 }) }), 0.05)
+  check("swing from behind: side dash", r.dash == "left" or r.dash == "right", tostring(r.dash) .. " " .. r.state)
+  check("awareness: counts who is behind", r.debug and r.debug.around == 2 and r.debug.behind == 1,
+    r.debug and (tostring(r.debug.around) .. "/" .. tostring(r.debug.behind)))
+end
+
 print(string.format("brain spec: %d passed, %d failed", passed, failed))
 if failed > 0 then error("brain spec failed") end

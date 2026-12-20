@@ -68,8 +68,15 @@ P.buttons.Target.Activated:Fire()
 check("target button cycles the mode", api.Settings.TargetMode == "Selected Player", api.Settings.TargetMode)
 P.buttons.Fight.Activated:Fire()
 check("fight button", api.brain.cfg.fightMode == not fight0)
+-- the camera button cycles Lock -> Natural -> Off -> Lock
 P.buttons.CamLock.Activated:Fire()
-check("camera lock button", api.brain.cfg.cameraLock == not cam0)
+check("camera button: natural mode keeps the camera under AI control", api.Settings.CameraMode == "Natural" and api.brain.cfg.cameraLock == true,
+  api.Settings.CameraMode)
+check("camera button shows the mode", string.find(P.buttons.CamLock.Text, "NATURAL", 1, true) ~= nil, P.buttons.CamLock.Text)
+P.buttons.CamLock.Activated:Fire()
+check("camera button: off", api.Settings.CameraMode == "Off" and api.brain.cfg.cameraLock == false, api.Settings.CameraMode)
+P.buttons.CamLock.Activated:Fire()
+check("camera button: back to lock", api.Settings.CameraMode == "Lock" and api.brain.cfg.cameraLock == cam0, api.Settings.CameraMode)
 
 -- keys still work when a keyboard is plugged in
 MockUIS.InputBegan:Fire({ UserInputType = Enum.UserInputType.Keyboard, KeyCode = Enum.KeyCode.RightShift }, false)
@@ -77,6 +84,13 @@ check("RightShift hides the panel", P.visible == false)
 MockUIS.InputBegan:Fire({ UserInputType = Enum.UserInputType.Keyboard, KeyCode = Enum.KeyCode.RightShift }, false)
 check("RightShift shows it again", P.visible == true)
 RunFrames(30)
+-- on a phone there's no keyboard, so a movement key can only be the AI's own
+-- press: it must never be read as "you took control" (that switched it off)
+check("AI is on", api.State.enabled == true)
+for _, kc in ipairs({ "W", "A", "S", "D", "Space" }) do
+  MockUIS.InputBegan:Fire({ UserInputType = Enum.UserInputType.Keyboard, KeyCode = Enum.KeyCode[kc] }, false)
+end
+check("phone: movement keys never switch the AI off", api.State.enabled == true)
 MockUIS.InputBegan:Fire({ UserInputType = Enum.UserInputType.Keyboard, KeyCode = Enum.KeyCode.P }, false)
 check("P turns the AI off without WindUI", api.State.enabled == false)
 check("AI button shows OFF", string.find(P.buttons.AI.Text, "AI: OFF", 1, true) == 1, P.buttons.AI.Text)

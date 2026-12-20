@@ -32,7 +32,7 @@ To skip WindUI completely and use only the button panel, run `getgenv().UndyingH
 - **Controls the character.** Camera, movement, dash (Q), block (F), M1, moves 1 to 4 and Awakening (G). It presses keys through `VirtualInputManager`, the same way a player does.
 - **Detects nearby players and NPCs.** It reads their position, velocity, HP, animations and block/ragdoll state.
 - **Has a fight mode.** It locks the camera onto a target and fights it. With fight mode off, it only defends.
-- **WindUI window** with an on/off switch. `RightShift` shows or hides the window, `P` switches the AI on or off, `K` switches fight mode and `T` switches punch trap mode. The keys can be rebound. A small on-screen button panel does the same with taps, for phones.
+- **WindUI window** with an on/off switch. `RightShift` shows or hides the window, `P` switches the AI on or off, `K` switches fight mode, `T` switches punch trap mode and `J` locks onto a player. The keys can be rebound. A small on-screen button panel does the same with taps, for phones.
 - **Friends list.** Players you mark as friends are never targeted, never locked onto, and never hit by accident (see below).
 - **Knows every character.** It reads your character from the move tools in your backpack, and switches its move list when you change character or awaken. To force a character, use **Main → Character** or the panel's **CHAR** button (it cycles through all 13, then back to Auto).
 - **Knows the enemy's character too.** It reads their moves the same way. It knows who has a counter (and which counters bounce projectiles back), and when they awaken. It keeps away from an awakened enemy, and never hits a Serious Mode Strongest Hero or anyone with a Death Counter up.
@@ -45,21 +45,47 @@ Press any of `W`, `A`, `S`, `D` or `Space` and the AI lets go straight away: you
 
 These are the TSB techniques it uses, from research on the wiki and the community. Each one has a switch in the **Combat** tab.
 
-- **Punches first up close.** Within punching range it throws M1s instead of a slow move, so a forward dash or M1 can't beat it to the hit.
-- **Dashes like a player.** Forward dash from 8 to 20 studs to close in, with a curve from the side. Side dash out of projectiles, grabs and incoming forward dashes. Armored back dash out of ultimates. Forward and back dash share a 5 s cooldown; side dash is 2 s.
-- **Reads forward dashes.** Someone dashing at it from up to 20 studs: it side dashes out of the line, or blocks if the side dash is spent. A forward dash ends in a punch that block stops.
-- **Blocks toward the danger.** Block only covers the front, so it turns to face the thrown object or the person swinging, even when that isn't its target.
+- **Walks straight in and punches.** Inside 12 studs it goes straight at its target: no strafing and no waiting at a distance. Within punching range it throws M1s instead of a slow move, and it never starts a slow move at someone about to arrive in punching range.
+- **Forward dash into a combo.** Forward dash from 8 to 20 studs to close in, with a curve from the side. The dash hits on contact, so when it lands the AI goes straight into three punches and then a move from the hotbar.
+- **Other dashes.** Side dash out of projectiles, grabs and incoming forward dashes. Armored back dash out of ultimates. Forward and back dash share a 5 s cooldown; side dash is 2 s.
+- **Reads forward dashes.** Someone dashing at it from up to 20 studs: it side dashes out of the line, or blocks if the side dash is spent.
+- **Blocks toward the danger.** Block only covers the front, so it turns to face the thrown object or the person swinging, even when that isn't its target. A swing from behind by someone else is side-dashed instead, so its back never faces the target.
+- **Reads downslams.** They jump at its guard in the middle of their string: a downslam goes through block, so it counters or side dashes.
 - **Thrown objects.** Trash cans and other loose parts flying at it are dodged like projectiles.
-- **Lingering effects.** It walks around tornadoes, coffins and other big lingering effects. If one holds it in place, it dashes out. Ragdolled inside one, it uses evasive.
+- **Effects on the ground.** Tornadoes, whirlpools and pulls are found in the `Thrown` folder and among anything added to the map after the script started, as single parts or whole models. An effect is judged by its name, or by being tall and moving, spinning or throwing particles. Craters and rubble are ignored, and so are the AI's own effects. It walks round them, leaves at once when one lands on it (with a dash if one is up), and ragdoll-cancels when knocked down inside one.
 - **Breaks out of combos.** Evasive (ragdoll cancel: side + Q) as soon as it's knocked down near an enemy. A press that didn't take is tried once more.
-- **True downslams.** M1, M1, then the 3rd M1 with a jump on it, then the slam (the 4th M1, in the air). The slam lands before the 3rd hit's stun ends, so they can't ragdoll cancel it. On low ping it presses M1 then jump; on high ping, jump then M1. It goes through block, so it also uses it as a guard break.
-- **Never stands next to someone doing nothing.** It baits a counter for at most 3 s, and waits at range for at most 1.5 s, then goes in. In punching range with nothing to do for half a second, it punches.
-- **M1 watchdog.** If 6 punches in a row never start an animation on your character, the click isn't reaching the game, so it switches the M1 method (Mouse click → Both → Touch tap) and tells you. Picking a method yourself in the Debug tab turns this off. It also never skips a punch because the game's own buttons cover the screen (on phones that made it walk up to people and do nothing).
-- **Doesn't get sandwiched.** Two on one, when the second enemy comes from the side or behind, it backs out until both are in front before attacking again.
-- **Counters** with your character's counter move when a melee attack is coming, never into a projectile, and baits out the enemy's counter first.
+- **True downslams.** M1, M1, then the 3rd M1 with a jump on it, then the slam (the 4th M1, in the air). The slam lands before the 3rd hit's stun ends, so they can't ragdoll cancel it. It goes through block, so it is also the guard break.
+- **Counters.**
+  - Theirs: it never hits into a counter stance, and a string in progress stops. When someone whose character has a counter ready starts something while standing still, it treats that as a possible stance for 1.2 s: guard up, hands off, shots from range if it has any.
+  - Its own: thrown only while their swing is still winding up and in reach. Never at a swing that already landed, and never at their stance.
+- **Never stands next to someone doing nothing.** In punching range with nothing to do for a quarter second, it punches. With its string on cooldown it keeps the guard up. It baits a counter for at most 1.2 s.
+- **M1 watchdog.** If 6 punches in a row start no animation on your character right after the click, the click isn't reaching the game, so it switches the M1 method (Mouse click → Touch tap → Both) and tells you. Picking a method yourself in the Debug tab turns this off.
+- **Doesn't get sandwiched.** Two on one, when the second attacker comes from the side or behind, it backs out until both are in front. Someone only standing near (a friend filming) doesn't count.
 - **Respects ultimates.** It keeps away from awakened enemies until the awakening runs out, or awakens too.
 
-Side-dash jukes (dashing in and out of their forward-dash range) are a switch, off by default: in testing they lost more fights than they won (see **Tests**).
+Side-dash jukes and the old keep-distance tactics are switches, off by default.
+
+## Reading the real game
+
+The script doesn't know TSB's animation ids, so most of what an enemy does arrives as a guess: "something short started" or "something long started". Until version 2.3 every guess was taken as an attack. That is why it circled and didn't punch: it guarded their hit reactions, was pushed out of reach while they flinched, and three of its four tactics waited 6 to 14 studs out.
+
+Each animation is now sorted:
+
+| What it sees | What it is | What the AI does |
+|---|---|---|
+| It starts as our punch lands and their health drops | A hit reaction | Keeps the string going: they're in hitstun |
+| It starts out of reach and they aren't closing in | A whiff | Waits just outside for the hit to pass, then walks in on the recovery |
+| It starts in reach | A real swing | Guards the windup and the hit only; the rest of the animation is recovery and gets punished |
+| The 4th swing in a row | The finisher of a string | Punishes right after its hit |
+| Two punches in reach take no health | They're blocking | Stops feeding the guard and breaks it (downslam, grab, dash round the back) |
+
+To teach it real ids, see **Teaching it TSB's animations** below.
+
+## Target lock
+
+Tap **LOCK** on the panel, press `J`, or pick a name under **Main → Lock onto player**. It then fights only that player until you unlock, through their deaths and respawns. Everyone else is still watched all the way round: their attacks are blocked and dodged, they are just never the target.
+
+Without a lock it stays on whoever it is fighting instead of re-picking. It lets go only when they're gone, or they've run off while someone else is hitting it.
 
 ## Punch trap mode
 
@@ -197,21 +223,39 @@ This runs:
   - a normal start on PC
   - a phone where WindUI can't be downloaded and the game's own controls fight the AI's movement
   - a start-up that breaks halfway, to check the error box and the clean-up
+- seven real-game fight scenarios in the Roblox mock (see below)
 - the headless gauntlet
 
 Latest results, at 90 ms simulated ping:
 
 | Check | Result |
 |---|---|
-| Brain spec (Luau) | 394 passed, 0 failed |
-| Roblox run: normal start on PC | 114 passed, 0 failed |
+| Brain spec (Luau) | 461 passed, 0 failed |
+| Roblox run: normal start on PC | 121 passed, 0 failed |
 | Roblox run: phone, no WindUI, controls fighting back | 43 passed, 0 failed |
 | Roblox run: start-up breaks halfway | 13 passed, 0 failed |
+| Real-game fight scenarios (7) | 32 passed, 0 failed |
 | Normal gauntlet, 12 seeds (the test requires all wins) | 12 of 12 won |
-| Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 9 to 11 of 12 won, depending on the build |
-| Brutal gauntlet (two bots attack at once, tougher bots) | 1 of 12 won |
-| Brain cost | about 0.5 ms per update in Fengari |
-| Prediction A/B at 150 ms ping, 16 seeds | Bullets hit 78% with prediction on vs 76% off; skills 50.5% vs 47.6% |
+| Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 10 of 12 won |
+| Brutal gauntlet (two bots attack at once, tougher bots) | 0 of 12 won |
+| Brain cost | about 0.45 ms per update in Fengari |
+| Prediction A/B at 150 ms ping, 16 seeds | Bullets hit 78% with prediction on vs 76% off; skills 50.5% vs 47.6% (measured on version 2.2) |
+
+### Real-game fight scenarios
+
+The arena tells the brain exactly what every bot is doing. The real game doesn't: the script sees animations it can't name. `tests/roblox_mock_steps_fight.luau` plays that situation in the Roblox mock. The enemy is a player whose animations are all unknown, a punch that lands takes health and makes them flinch, and the game answers the AI's inputs with long animations, as TSB does. Each fight lasts 12 seconds.
+
+| Scenario | Version 2.2 | Version 2.3 |
+|---|---|---|
+| `spam`: walks in and M1s in 4-hit strings, like most players | 4 punches landed | 13 landed, first hit at 2.2 s, in reach 94% of the time |
+| `still`: stands there and flinches when hit | 9 landed | 15 landed |
+| `strafe`: runs rings around it and swings when close | 0 landed, never in reach, 79% of its walking was sideways | 7 landed, in reach 80% of the time |
+| `nonstop`: swings forever with no pause | 0 thrown | 12 landed |
+| `watcher`: `spam` plus someone standing next to the fight | 4 landed, backed off from the watcher | 13 landed, ignores the watcher |
+| `blocker`: punches do no damage | jumps for the downslam | the same, and it reads the guard from the missing damage |
+| `effects`: tornadoes and craters on the ground | 2 of 11 checks passed | 11 of 11 |
+
+Both columns come from running the same test file against each version. The enemy in these fights doesn't hit back for damage, so they show whether the AI attacks and moves correctly, not whether it wins.
 
 The arena's bots are simpler than a real player, so the harder checks matter more. `tests/arena_ab.mjs` runs three of them:
 
@@ -247,7 +291,9 @@ The breakdown of what hit the punch trap AI found two problems, both now fixed:
 - it opened its strings into the enemy's counter, so it now baits a ready counter first;
 - it blocked an awakened move that is unblockable up close, so up-close moves from an awakened enemy are now dodged instead. The arena also wasn't telling the brain when an enemy was awakened; the Roblox runtime always did.
 
-On Hard, turning blocks toward the danger and the two-on-one rule took the AI from 6 of 12 to 11 of 12. Making the arena closer to TSB afterwards (jumping during an M1, the slam only on the 4th M1 in the air, no ragdoll cancel out of a true downslam) moved it to 9 of 12; with 12 seeds, runs swing by about two wins. Brutal still beats it: two bots attacking at once is its weakest spot.
+Version 2.3 against the old movement and targeting settings (`standoff` on, `directClose` off, `stickyTarget` off), 30 fights: the new defaults won 17, the old settings 13.
+
+On Hard, version 2.3 wins 10 of 12 (2.2 won 9). With 12 seeds, runs swing by about two wins, so that is not a clear gain. Brutal still beats it every time: two bots attacking at once is its weakest spot.
 
 The prediction gain is real but small, because the arena's bots move predictably. The arena is a test bed and not the real game: TSB's hitboxes, animation ids and timings differ, so tune the AnimDB and the cooldowns in `Brain.KITS` against the real game.
 

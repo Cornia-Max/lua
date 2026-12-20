@@ -556,6 +556,112 @@ do
 end
 
 -- clean teardown
+
+-- IT MUST NOT SWITCH ITSELF OFF
+do
+  api.SetEnabled(true)
+  local aiBtn = api.Panel.buttons.AI
+  -- its own punch click landing on the AI button is ignored...
+  rawset(aiBtn, "AbsolutePosition", Vector2.new(20, 200))
+  rawset(aiBtn, "AbsoluteSize", Vector2.new(200, 34))
+  api.State.selfClickAt, api.State.selfClickX, api.State.selfClickY = os.clock(), 100, 215
+  aiBtn.Activated:Fire()
+  check("its own click on the AI button doesn't switch it off", api.State.enabled == true)
+  -- ...but your tap counts, even right after one of its punches somewhere else
+  api.State.selfClickAt, api.State.selfClickX, api.State.selfClickY = os.clock(), 640, 360
+  aiBtn.Activated:Fire()
+  check("your own tap on the AI button still works", api.State.enabled == false)
+  check("it says what switched it off", type(api.State.offWhy) == "string" and string.find(api.State.offWhy, "AI button", 1, true) ~= nil,
+    api.State.offWhy)
+  check("diagnostics show what switched it off", string.find(api.Diagnostics(), "last switched off by: AI OFF: AI button", 1, true) ~= nil)
+  api.SetEnabled(true)
+  -- a key the AI is holding itself is never "you took control"
+  api.Input.down("W")
+  api.Input.sentAt["W"] = os.clock() - 5         -- (as if the press arrived very late)
+  MockUIS.InputBegan:Fire({ UserInputType = Enum.UserInputType.Keyboard, KeyCode = Enum.KeyCode.W }, false)
+  check("a key it holds itself doesn't switch it off", api.State.enabled == true)
+  api.Input.up("W")
+  -- menu open but nowhere to be found on screen: hidden before the punch, never clicked blind
+  MockWindUI.window.Closed = false
+  MockWindUI.window.UIElements = nil
+  api.State.clickPt = nil
+  api.Input.click()
+  check("a menu it can't locate is hidden before it punches", MockWindUI.window.Closed == true)
+  check("not a blind click", api.State.selfClickBlind == false)
+end
+
+-- NATURAL CAMERA and HUMANIZE
+do
+  api.SetEnabled(true)
+  api.SetFriend("Rival", false)
+  MyRoot.Position = Vector3.new(0, 3, 0)
+  local cam = workspace.CurrentCamera
+  E["Humanize"]:Set(true)
+  check("humanize: natural camera", api.Settings.CameraMode == "Natural")
+  check("humanize: human reaction time", api.brain.cfg.reactionTime >= 0.1 and api.brain.cfg.reactChance < 1)
+  check("humanize: the character turns at a limited speed", api.Settings.TurnSpeed > 0)
+  -- the enemy stands off to the side: the view swings round over time, not in one frame
+  api.Settings.TargetMode = "Nearest Player"
+  local liveRoot = enemyRoot
+  for _, pl in ipairs(PlayerList) do
+    if pl.Name == "Rival" and pl.Character then liveRoot = pl.Character:FindFirstChild("HumanoidRootPart") or liveRoot end
+  end
+  local function side() liveRoot.CFrame = CFrame.lookAt(Vector3.new(30, 3, 0), MyRoot.Position) end
+  cam.CFrame = CFrame.lookAt(Vector3.new(0, 8, 12), Vector3.new(0, 3, -20))
+  local function facing()
+    local to = liveRoot.Position - MyRoot.Position
+    to = Vector3.new(to.X, 0, to.Z).Unit
+    local lk = cam.CFrame.LookVector
+    local l = math.sqrt(lk.X * lk.X + lk.Z * lk.Z)
+    return (lk.X * to.X + lk.Z * to.Z) / l
+  end
+  side()
+  RunFrames(3, side)
+  local early = facing()
+  RunFrames(150, side)
+  local late = facing()
+  check("natural camera: no snap", early < 0.5, early)
+  check("natural camera: ends up facing the enemy", late > 0.9, late)
+  E["Humanize"]:Set(false)
+  check("humanize off: back to camera lock", api.Settings.CameraMode == "Lock" and api.Settings.TurnSpeed == 0
+    and api.brain.cfg.reactionTime == 0)
+  check("camera mode dropdown", E["Camera mode"] ~= nil)
+end
+
+-- TARGET LOCK: pick one player and it fights only them, even with someone else closer
+do
+  api.SetFriend("Rival", false)
+  MyRoot.Position = Vector3.new(0, 3, 0)
+  enemyRoot.CFrame = CFrame.lookAt(Vector3.new(0, 3, -25), MyRoot.Position)
+  local oc, oroot = NewCharacter("Other", Vector3.new(6, 3, 0))
+  Live:Add(oc)
+  local other = NewInstance("Player", "Other")
+  other.Character = oc
+  table.insert(PlayerList, other)
+  check("panel has a lock button", api.Panel.buttons.Lock ~= nil)
+  api.SetEnabled(true)
+  api.SetFightMode(true)
+  E["Lock onto player"].Callback("Rival")
+  check("picking a player locks onto them", api.Settings.TargetMode == "Selected Player" and api.Settings.SelectedPlayer == "Rival",
+    api.Settings.TargetMode)
+  RunFrames(40, function()
+    enemyRoot.CFrame = CFrame.lookAt(Vector3.new(0, 3, -25), MyRoot.Position)
+  end)
+  check("locked: targets the chosen player, not the closer one",
+    api.State.targetModel ~= nil and api.State.targetModel.Name == "Rival", api.State.targetModel and api.State.targetModel.Name)
+  check("lock button shows who", string.find(api.Panel.buttons.Lock.Text, "Rival", 1, true) ~= nil, api.Panel.buttons.Lock.Text)
+  api.Panel.buttons.Lock.Activated:Fire()       -- tap = unlock
+  check("unlock: back to nearest player", api.Settings.TargetMode == "Nearest Player" and api.Settings.SelectedPlayer == nil,
+    api.Settings.TargetMode)
+  RunFrames(30)
+  api.Panel.buttons.Lock.Activated:Fire()       -- tap = lock onto the current target
+  check("lock button locks onto the current target", api.Settings.TargetMode == "Selected Player"
+    and api.Settings.SelectedPlayer ~= nil, tostring(api.Settings.SelectedPlayer))
+  check("lock key bound", E["Lock key"] ~= nil and E["Lock onto player"] ~= nil)
+  api.Panel.buttons.Lock.Activated:Fire()
+  oc.Parent = nil
+end
+
 api.Destroy()
 check("unregistered", MockGenv.UndyingHeroAI == nil)
 check("heartbeat disconnected", MockRunService.Heartbeat:Count() == 0, MockRunService.Heartbeat:Count())

@@ -57,6 +57,17 @@
     * Never stands next to someone doing nothing: it baits a counter for at
       most 3 s; in reach with nothing to do for a quarter second, it punches;
       with its string on cooldown it keeps the guard up.
+    * A forward dash hits on contact, so after one lands it goes straight
+      into three punches and then a move from the hotbar.
+    * Counters. Theirs: it never hits into a counter stance (a string in
+      progress stops), and when someone whose character has a counter ready
+      starts something while standing still, it treats that as a possible
+      stance for 1.2 s: guard up, hands off, shots from range if it has any.
+      Its own: thrown only while their swing is still winding up and in
+      reach, never at a swing that already landed or at their stance.
+    * A swing from behind by someone other than its target: side dash out
+      instead of turning its back on the target. The label over its head
+      says how many are around and how many are behind.
     * M1 watchdog: if its punches never start an animation (the click isn't
       reaching the game), it switches the M1 method by itself.
 
@@ -131,7 +142,16 @@
     P           AI on / off
     K           fight mode on / off
     T           punch trap on / off
+    J           lock onto your current target (or the nearest player) / unlock
     L           mark whoever the AI is locked onto as a friend
+
+  TARGET LOCK (LOCK button on the panel, J key, or Main tab -> Lock onto player)
+    Pick one player and it fights only them until you unlock, through their
+    deaths and respawns. Everyone else is still watched all the way round:
+    their attacks are blocked and dodged, they are just never the target.
+    Without a lock it stays on whoever it is fighting instead of re-picking:
+    it only lets go when they're gone, or they've run off while someone else
+    is hitting it.
 
   FRIENDS (Friends tab)
     Mark players as friends and the AI never targets them, never locks the
@@ -704,6 +724,8 @@ function Brain.prepareKit(kit)
   local fin = concat(concat(rn.fin, rn.ext), rn.gb)
   local r = { short = { m1, m1, m1, m1 } }
   local extStep, finStep, otgStep = skillStep(ext), skillStep(fin), skillStep(otg)
+  -- after a forward dash lands: three punches, then a move from the hotbar
+  if finStep or extStep then r.dashcombo = { m1, m1, m1, finStep or extStep } end
   if extStep then
     r.twisted = { m1, m1, m1, m1, { "wait", 0.18 }, { "dash", "front" }, extStep }
     r.dump = { m1, m1, m1, skillStep({ ext[1] }), { "wait", 0.3 }, { "dash", "front" }, m1, m1, m1, finStep or extStep }
@@ -803,6 +825,11 @@ Brain.DEFAULTS = {
   neverIdle = true,        -- in punching range with nothing to do for a quarter second: punch
   baitLimit = 1.2,         -- seconds to feint for their counter before going in anyway
   patience = 1.5,          -- seconds to wait at range with nothing thrown before walking in
+  stickyTarget = true,     -- stay on the one we're fighting instead of re-picking all the time
+  targetHold = 6,          -- seconds a fresh target is kept at least
+  readCounters = true,     -- a ready counter + a stand-still animation: treat it as a counter stance
+  counterWait = 1.2,       -- seconds to stay off someone who may be in a counter stance
+  counterFresh = 0.2,      -- our own counter is only thrown this soon after their swing starts
   standoff = false,        -- true: the old per-tactic waiting distances (circles out of reach)
   directClose = true,      -- inside 12 studs walk straight at them: no strafing, no circling
   readDownslam = true,     -- they jump at our guard mid-string: counter or dodge the downslam
@@ -1283,6 +1310,18 @@ function Brain:_vet(o, m, me, now, lat)
         sw.hpWas = h.hp
       end
     end
+    -- Someone whose character has a counter, with it off cooldown, starts
+    -- something while standing still and not in the middle of a string: it
+    -- may be the counter stance. Hitting into one is the worst thing we can
+    -- do, waiting a second costs little.
+    if sw.what == "swing" and guess and self.cfg.readCounters and m.hasCounter and self:_up(m, "counter")
+       and sw.n == 1 and o._d < 14 and hyp(m.vx, m.vz) < 4 then
+      local b = m.beats
+      if not (b and b[#b] and start - b[#b] < 1.0) then
+        sw.what = "stance"
+        self.stats.stancesRead = (self.stats.stancesRead or 0) + 1
+      end
+    end
     if sw.what == "swing" and (kind == "melee" or kind == "grab") then
       local reach = tonumber(o.attackRange) or self.cfg.assumedEnemyReach
       local closing = -(m.vx * o._ux + m.vz * o._uz)
@@ -1311,9 +1350,23 @@ function Brain:_vet(o, m, me, now, lat)
     if age < active then o._whiffAge = age else o.recovering = true end
     return
   end
-  if guess and (kind == "melee" or kind == "grab") and age > active then
+  if sw.what == "stance" then
+    -- for the first moments it could still be a swing: the guard handles
+    -- that (blocking doesn't set a counter off). After that, just don't hit.
+    if age > active then o.attacking, o.attackKind = false, nil end
+    if age < (self.cfg.counterWait or 1.2) then
+      o.countering = true
+      o.action = "counter"
+    else
+      o.attacking, o.attackKind = false, nil
+      o.recovering = true
+    end
+    return
+  end
+  if (guess or o.action == "m1") and (kind == "melee" or kind == "grab") and age > active then
     -- the hit has landed or missed. Mid-string the next swing is due, so the
     -- guard stays up; after the finisher (or once they stop) they are open.
+    -- (An M1 known by its id is timed the same way: its animation outlasts the hit.)
     local more = o.action == "m1" and sw.n < 4 and age < 0.56
     if not more then
       o.attacking, o.attackKind = false, nil
@@ -1395,6 +1448,16 @@ function Brain:_perceive(snap, me, now)
         o._facing = f
         if d <= self.cfg.detectRadius then
           local m = self:_memFor(o, now)
+          if o._kit then
+            -- knowing their character means knowing their counter before they use it
+            m.kit = o.kit
+            local list = o._kit.moves or {}
+            if o.awakened and o._kit.awakened then list = o._kit.awakened end
+            for j = 1, #list do
+              if list[j].counter then m.hasCounter = true end
+              if list[j].reflects then m.reflects = true end
+            end
+          end
           self:_judgeHit(o, m, now, self.lat or 0, false)
           self:_vet(o, m, me, now, self.lat or 0)
           if snap.guessing then
@@ -1408,16 +1471,6 @@ function Brain:_perceive(snap, me, now)
           end
           self:_observe(o, m, now)
           o._m = m
-          if o._kit then
-            -- knowing their character means knowing their counter before they use it
-            m.kit = o.kit
-            local list = o._kit.moves or {}
-            if o.awakened and o._kit.awakened then list = o._kit.awakened end
-            for j = 1, #list do
-              if list[j].counter then m.hasCounter = true end
-              if list[j].reflects then m.reflects = true end
-            end
-          end
           foes[#foes + 1] = o
         elseif o.targetable ~= false and (self._far == nil or d < self._far._d) then
           self._far = o      -- too far to fight, not too far to walk to
@@ -1565,6 +1618,30 @@ end
 function Brain:_pickTarget(foes)
   local cfg = self.cfg
   local best, bestScore = nil, HUGE
+  -- Stay on the one we're fighting. Switching in the middle of a fight throws
+  -- the string away and turns our back on them. Let go only when they're
+  -- gone, or they've got away while someone else is on top of us.
+  if self.lockedId == nil and self.targetId ~= nil and cfg.stickyTarget then
+    local cur = nil
+    for i = 1, #foes do
+      local o = foes[i]
+      if o.id == self.targetId and o.targetable ~= false and o._d <= cfg.engageRadius then cur = o end
+    end
+    if cur then
+      local held = self.now - (self.targetSince or -100)
+      local keep = held < (cfg.targetHold or 6) or cur._d <= self.kit.m1Range + 4
+      if cur._d > 12 then
+        for i = 1, #foes do
+          local o = foes[i]
+          if o ~= cur and o.targetable ~= false and o._d < 8 and o._m
+             and self.now - (o._m.lastHitMeT or -100) < 1.5 then keep = false end
+        end
+      end
+      if cur._d > 45 then keep = false end
+      if cur.awakened and cfg.respectAwakened and not self._meAwakened then keep = false end
+      if keep then return cur end
+    end
+  end
   for i = 1, #foes do
     local o = foes[i]
     if o.targetable ~= false and o._d <= cfg.engageRadius then
@@ -1582,7 +1659,7 @@ function Brain:_pickTarget(foes)
         local closing = -(o._m.vx * o._ux + o._m.vz * o._uz)   -- + = coming at me
         if closing > 4 then threat = threat + 0.8 elseif closing < -4 and o._d > 8 then threat = threat * 0.7 end
         s = ttk / threat
-        if o.id == self.targetId then s = s * 0.6 end
+        if o.id == self.targetId then s = s * 0.45 end
         if o.ragdolled then s = s * 1.15 end
         if o.awakened and cfg.respectAwakened and not self._meAwakened then s = s * 3 end
       else
@@ -2214,10 +2291,34 @@ function Brain:_defend(it, me, foes, threat, free, now, lat)
     return true
   end
 
+  -- a swing from behind by someone who isn't our target: turning to guard it
+  -- shows our back to the target, so step out with a side dash when one is up
+  local rsrc = threat.src
+  if rsrc and threat.kind == "melee" and rsrc ~= self._tgt and self._tgt and me.look and rsrc._ux
+     and fin(me.look.x) and fin(me.look.z) and (me.look.x * rsrc._ux + me.look.z * rsrc._uz) < -0.3
+     and cfg.autoDash and free and self:_isReady("side", me) then
+    local d = "left"
+    if self.strafeSign > 0 then d = "right" end
+    self:_dash(it, d, "side", cfg.sideDashCooldown)
+    self.stats.rearDodges = (self.stats.rearDodges or 0) + 1
+    self:_setState(it, "EVADE", "swing from behind: side dash out")
+    return true
+  end
+
   -- melee / ult / anticipated: counter if we can, else hold block
   local cSlot, cMove = nil, nil
   local readOk = threat.kind ~= "anticipated" or (cfg.counterReads and (threat.pAtk or 0) >= 0.72)
   if farRush then readOk = false end
+  -- timing: a counter window is short. Throw it while their swing is still
+  -- winding up (it catches the hit), not at a swing that has already landed
+  -- or missed, and never at someone standing in their own counter stance.
+  local csrc = threat.src
+  if csrc and threat.kind == "melee" then
+    if fin(csrc.actionT) and now - csrc.actionT > (cfg.counterFresh or 0.2) then readOk = false end
+    if csrc.countering then readOk = false end
+    local reach = (tonumber(csrc.attackRange) or cfg.assumedEnemyReach) + 0.5
+    if csrc._d and csrc._d > reach then readOk = false end
+  end
   if readOk and threat.kind ~= "ult" and cfg.autoCounter and free then
     cSlot, cMove = self:_roleReady(me, "counter")
   end
@@ -2594,13 +2695,15 @@ function Brain:_approach(it, me, tgt, free, now, lat, moves, tactic)
     self:_setState(it, "APPROACH", "side dash juke")
     return
   end
-  if free and cfg.autoDash and tactic.name ~= "zone" and d >= 8 and d <= 20 and self:_isReady("front", me)
+  if free and cfg.autoDash and (tactic.name ~= "zone" or not cfg.standoff) and d >= 8 and d <= 20 and self:_isReady("front", me)
      and self.rand() < aggr then
     local px, pz = self:_predict(tgt, tgt._m, lat + 0.15)
     it.lookAt = { x = px, y = tgt.pos.y, z = pz }
     self:_dash(it, "front", "front", cfg.frontDashCooldown)
     -- curve in from the side: harder to block or counter head-on
     if cfg.curveDash and d >= 11 then it.dashCurve = self.strafeSign end
+    -- the dash itself hits on contact: follow it with punches and a move
+    self.dashIn = { id = tgt.id, t = now }
     self:_setState(it, "APPROACH", "front dash gap close")
     return
   end
@@ -2664,19 +2767,21 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
     return self:_kite(it, me, tgt, free, now, lat)
   end
 
+  -- sitting in counter stance: don't feed it (a string in progress stops too)
+  if tgt.countering then
+    self.route = nil
+    self.stats.counterHolds = (self.stats.counterHolds or 0) + 1
+    it._desired = 10
+    if free and cfg.useSkills and not me.awakened then self:_poke(it, me, tgt, lat, 6, "shoot the counter", true) end
+    self:_setState(it, "BAIT", "they're in counter stance: waiting it out")
+    return
+  end
+
   if self.route then
     if self:_runRoute(it, me, tgt, moves, free, now, lat) ~= "abort" then
       if cfg.punchTrap then self:_setState(it, "TRAP", self.route and self.route.name == "slambreak" and "3 M1s into a downslam" or "stringing") end
       return
     end
-  end
-
-  -- sitting in counter stance: don't feed it
-  if tgt.countering then
-    it._desired = 10
-    if free and cfg.useSkills and not me.awakened then self:_poke(it, me, tgt, lat, 6, "shoot the counter", true) end
-    self:_setState(it, "BAIT", "they're in counter stance: waiting it out")
-    return
   end
 
   if cfg.punchTrap then return self:_trap(it, me, tgt, free, now, lat) end
@@ -2803,10 +2908,17 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
 
   if free then
     local r = self:_routeFor(me, evasiveUp)
+    local di = self.dashIn
+    local dashed = di ~= nil and di.id == tgt.id and now - di.t < 1.2
+    if dashed and not me.awakened and kit.routes.dashcombo then r = "dashcombo" end
+    self.dashIn = nil
     self:_startRoute(r, tgt, now)
     self:_runRoute(it, me, tgt, moves, free, now, lat)
     if r == "dump" then
       self:_setState(it, "COMBO", "their evasive is down: full dump")
+    elseif r == "dashcombo" then
+      self.stats.dashCombos = (self.stats.dashCombos or 0) + 1
+      self:_setState(it, "COMBO", "forward dash landed: punches into a move")
     end
     self:_guardIdle(it, me, tgt, now)
     return
@@ -3187,7 +3299,12 @@ function Brain:update(snap, dt)
   if cfg.fightMode then tgt = self:_pickTarget(foes) end
   self._tgt = tgt
   self._friendM1 = tgt ~= nil and self:_friendInWay(me, self.kit.m1Range, tgt.pos.x, tgt.pos.z, 3.5, 3.5)
-  self.targetId = tgt and tgt.id or nil
+  local newId = tgt and tgt.id or nil
+  if newId ~= self.targetId then
+    self.targetSince = now
+    if newId ~= nil and self.targetId ~= nil then self.stats.switches = (self.stats.switches or 0) + 1 end
+  end
+  self.targetId = newId
   it.targetId = self.targetId
   local tactic = self:_episode(tgt, me, now)
   it.tactic = tactic.name
@@ -3389,6 +3506,16 @@ function Brain:_finish(it, me, foes, tgt, snap, now)
   it._desired = nil
   local dbg = { nearby = #foes, combo = self.combo, route = self.route and self.route.name or "",
                 pHit = self.lastPHit or 0 }
+  -- who is around us, all the way round (not only where we're looking)
+  local around, behind = 0, 0
+  for i = 1, #foes do
+    local o = foes[i]
+    if o._d < 20 then
+      around = around + 1
+      if me.look and fin(me.look.x) and fin(me.look.z) and (me.look.x * o._ux + me.look.z * o._uz) < -0.2 then behind = behind + 1 end
+    end
+  end
+  dbg.around, dbg.behind = around, behind
   if tgt then
     dbg.dist = tgt._d
     local pAtk, beat = self:_anticipate(tgt._m)
@@ -3637,6 +3764,11 @@ local function main()
     ToggleKey = "P",
     FightKey = "K",
     TrapKey = "T",                      -- switch PUNCH TRAP mode
+    LockKey = "J",                      -- lock onto a player / unlock
+    CameraMode = "Lock",                -- "Lock" (snaps onto the target), "Natural" (turns like a person), "Off"
+    NaturalSpeed = 260,                 -- natural camera: fastest turn, degrees per second
+    NaturalDeadzone = 10,               -- natural camera: no correction while the target is this close to centre (degrees)
+    TurnSpeed = 0,                      -- character turn speed in degrees per second (0 = instant)
     -- friends: players the AI never targets or hits (Friends tab)
     Friends = {},                       -- [username] = true, saved between runs
     ProtectFriends = true,
@@ -3704,6 +3836,7 @@ local function main()
     savedAutoRotate = nil,
     prevCamType = nil,
     directorSide = 1,
+    natCam = { turning = false, reactAt = nil, speed = 0, offset = 0 },
     directorFlipAt = 0,
     awakenedUntil = 0,
     ping = 0,
@@ -3819,12 +3952,15 @@ local function main()
     return r
   end
 
+  -- Returns the rects, and how many of them belong to the menu window (0 with
+  -- the menu open means we can't tell where it is).
   local function coveredRects()
     local rects = {}
     if Panel and Panel.visible then
       local r = rectOf(Panel.frame)
       if r then rects[#rects + 1] = r end
     end
+    local menuFrom = #rects
     if Window then
       pcall(function()
         if Window.Closed ~= true then
@@ -3833,11 +3969,40 @@ local function main()
         end
       end)
     end
+    -- Everything the menu library put on screen (its window, its open
+    -- button, dialogs), found when the window was built. The window's frame
+    -- isn't always where the line above expects it.
+    local vw, vh = viewport()
+    local function collect(obj, depth)
+      local ok, kids = pcall(function() return obj:GetChildren() end)
+      if not ok or not kids then return end
+      for i = 1, math.min(#kids, 40) do
+        local c = kids[i]
+        local isGui, visible = false, false
+        pcall(function() isGui = c:IsA("GuiObject"); visible = c.Visible == true end)
+        if isGui and visible then
+          local r = rectOf(c)
+          local w, h = 0, 0
+          if r then w, h = r[3] - r[1], r[4] - r[2] end
+          if r and w >= 40 and h >= 24 and not (w >= vw * 0.9 and h >= vh * 0.9) then
+            if #rects < 40 then rects[#rects + 1] = r end
+          elseif depth < 3 then
+            collect(c, depth + 1)       -- a full-screen holder: look inside it
+          end
+        end
+      end
+    end
+    for _, gui in ipairs(State.menuGuis or {}) do
+      local live = false
+      pcall(function() live = gui.Parent ~= nil and gui.Enabled ~= false end)
+      if live then collect(gui, 1) end
+    end
+    local menuN = #rects - menuFrom
     if Boot.frame then
       local r = rectOf(Boot.frame)
       if r then rects[#rects + 1] = r end
     end
-    return rects
+    return rects, menuN
   end
 
   -- The spot M1 clicks: never on our own menus, and off the game's buttons
@@ -3894,13 +4059,63 @@ local function main()
   -- M1. "Mouse click" sends a left click; "Touch tap" a finger tap (for games
   -- that only listen to touches on phones); "Both" sends the two.
   local TOUCH_ID = 7
+  -- Our own punch click must never work our own controls: every control
+  -- ignores what arrives right after one.
+  -- A panel button ignores a press only when our own click landed on that
+  -- very button; your own taps always count. The menu's switches ignore one
+  -- only when a punch was clicked while the menu was open and we couldn't
+  -- tell where on screen it was.
+  local function selfClickedOn(obj)
+    if os.clock() - (State.selfClickAt or -10) > 0.35 then return false end
+    local r = rectOf(obj)
+    local x, y = State.selfClickX, State.selfClickY
+    if not r or not x then return false end
+    local inset = 0
+    pcall(function() inset = GuiService:GetGuiInset().Y end)
+    for _, yy in ipairs({ y, y - inset }) do
+      if x >= r[1] - 12 and x <= r[3] + 12 and yy >= r[2] - 12 and yy <= r[4] + 12 then return true end
+    end
+    return false
+  end
+  local function selfClicked()
+    return State.selfClickBlind == true and os.clock() - (State.selfClickAt or -10) < 0.35
+  end
+  local function hideMenuForPunches(why)
+    if not Window then return false end
+    local open = false
+    pcall(function() open = Window.Closed ~= true end)
+    if not open then return false end
+    local ok = pcall(function() Window:Toggle() end)
+    if ok then
+      State.clickPt = nil
+      notify("Undying Hero AI", why or "Menu hidden so punches don't land on it. MENU button brings it back.")
+    end
+    return ok
+  end
   function Input.click(force)
     local x, y = clickPoint()
+    if not x then
+      -- our own menus cover every spot it could click: get the menu out of the way
+      if hideMenuForPunches() then x, y = clickPoint() end
+    end
     if not x then
       if not force then return end
       local vw, vh = viewport()
       x, y = vw * 0.85, vh * 0.5
     end
+    -- menu open and nowhere to be found on screen: hide it rather than risk
+    -- a punch landing on one of its switches
+    local blind = false
+    if Window then
+      local open = false
+      pcall(function() open = Window.Closed ~= true end)
+      if open then
+        local _, menuN = coveredRects()
+        if menuN == 0 and not hideMenuForPunches() then blind = true end
+      end
+    end
+    State.selfClickBlind = blind
+    State.selfClickAt, State.selfClickX, State.selfClickY = os.clock(), x, y
     local method = Settings.M1Method
     local done = false
     if VIM and method ~= "Touch tap" then
@@ -4856,7 +5071,22 @@ local function main()
         local cs, sn = math.cos(ang), math.sin(ang)
         goal = Vector3.new(p.X + dx * cs - dz * sn, p.Y, p.Z + dx * sn + dz * cs)
       end
-      if (goal - p).Magnitude > 0.5 then root.CFrame = CFrame.lookAt(p, goal) end
+      local clock = os.clock()
+      local fdt = math.min(clock - (State.faceClock or clock), 0.1)
+      State.faceClock = clock
+      if Settings.TurnSpeed > 0 and not (c and now() < c.untilT) and (goal - p).Magnitude > 0.5 then
+        -- turn like a person: at a limited speed instead of snapping round
+        local lk = root.CFrame.LookVector
+        local diff = math.atan2(goal.Z - p.Z, goal.X - p.X) - math.atan2(lk.Z, lk.X)
+        while diff > math.pi do diff = diff - 2 * math.pi end
+        while diff < -math.pi do diff = diff + 2 * math.pi end
+        local a = math.min(math.abs(diff), math.rad(Settings.TurnSpeed) * fdt)
+        if diff < 0 then a = -a end
+        local cs, sn = math.cos(a), math.sin(a)
+        root.CFrame = CFrame.lookAt(p, p + Vector3.new(lk.X * cs - lk.Z * sn, 0, lk.X * sn + lk.Z * cs))
+      elseif (goal - p).Magnitude > 0.5 then
+        root.CFrame = CFrame.lookAt(p, goal)
+      end
     else
       restoreAutoRotate(hum)
     end
@@ -5005,6 +5235,45 @@ local function main()
     cam.CFrame = cam.CFrame:Lerp(goal, 1 - (0.04 ^ dt))
   end
 
+  -- NATURAL CAMERA: no lock. The view turns toward the target the way a
+  -- person moves a mouse or a thumb: nothing while the target is near the
+  -- middle of the view; when it drifts out there is a short reaction delay,
+  -- then the view swings round at a limited speed, easing in, and settles a
+  -- little off centre. Only the left / right angle is touched.
+  local function naturalCam(cam, root, la, dt)
+    local n = State.natCam
+    local cf = cam.CFrame
+    local look = cf.LookVector
+    local tx, tz = la.x - root.Position.X, la.z - root.Position.Z
+    if tx * tx + tz * tz < 1 then return end
+    if look.X * look.X + look.Z * look.Z < 1e-4 then return end     -- looking straight down
+    local diff = math.atan2(tz, tx) + n.offset - math.atan2(look.Z, look.X)
+    while diff > math.pi do diff = diff - 2 * math.pi end
+    while diff < -math.pi do diff = diff + 2 * math.pi end
+    local t = now()
+    if not n.turning then
+      if math.abs(diff) > math.rad(Settings.NaturalDeadzone) then
+        n.reactAt = n.reactAt or (t + 0.10 + math.random() * 0.18)
+        if t >= n.reactAt then n.turning = true end
+      else
+        n.reactAt = nil
+      end
+    end
+    if n.turning then
+      local want = math.min(math.rad(Settings.NaturalSpeed), math.abs(diff) * 7 + 0.5)
+      n.speed = n.speed + (want - n.speed) * math.min(1, dt * 12)
+      local a = math.min(math.abs(diff), n.speed * dt)
+      if diff < 0 then a = -a end
+      local cs, sn = math.cos(a), math.sin(a)
+      local pos = cf.Position
+      cam.CFrame = CFrame.lookAt(pos, pos + Vector3.new(look.X * cs - look.Z * sn, look.Y, look.X * sn + look.Z * cs))
+      if math.abs(diff) < math.rad(2.5) then
+        n.turning, n.reactAt, n.speed = false, nil, 0
+        n.offset = (math.random() - 0.5) * math.rad(8)      -- not dead centre next time either
+      end
+    end
+  end
+
   local function cameraStep(dt)
     if not State.enabled then return end
     local it = State.intent
@@ -5019,7 +5288,9 @@ local function main()
       return
     end
     restoreCamera()
-    if it.camLock and okAim then
+    if it.camLock and okAim and Settings.CameraMode == "Natural" then
+      naturalCam(cam, root, la, dt or 1 / 60)
+    elseif it.camLock and okAim then
       local aim = Vector3.new(la.x, (la.y or root.Position.Y) + Settings.CameraHeight, la.z)
       local from = cam.CFrame.Position
       if (aim - from).Magnitude > 0.5 then
@@ -5068,7 +5339,15 @@ local function main()
       State.overlay, State.overlayLabel = bb, tl
     end
     State.overlay.Enabled = true
-    if it then State.overlayLabel.Text = "AI: " .. tostring(it.state) .. "\n" .. tostring(it.reason or "") end
+    if it then
+      local txt = "AI: " .. tostring(it.state) .. "\n" .. tostring(it.reason or "")
+      local dbg = it.debug
+      if dbg and (dbg.around or 0) > 1 then
+        txt = txt .. "\n" .. tostring(dbg.around) .. " around"
+        if (dbg.behind or 0) > 0 then txt = txt .. ", " .. tostring(dbg.behind) .. " behind" end
+      end
+      State.overlayLabel.Text = txt
+    end
   end
 
   ------------------------------------------------------------------------------
@@ -5139,7 +5418,10 @@ local function main()
         State.controlsDisabled = true
       end
       notify("Undying Hero AI", "AI ON  (" .. Settings.TargetMode .. ")")
+      -- on a phone the menu covers the middle of the screen, where it punches
+      if IS_TOUCH then hideMenuForPunches("AI ON. Menu hidden so punches don't land on it: MENU button brings it back.") end
     else
+      State.offWhy = string.format("%s (at %.0f s)", tostring(message or "switched off"), now())
       Input.releaseAll()
       if State.controlsDisabled then
         setControls(true)
@@ -5183,6 +5465,83 @@ local function main()
   local function setTargetMode(mode)
     Settings.TargetMode = mode or "Nearest Player"
     if Panel then Panel.refresh() end
+  end
+
+  -- CAMERA MODE: "Lock" snaps the view onto the target, "Natural" turns it
+  -- toward the target like a person would, "Off" leaves the camera to you.
+  local CAMERA_MODES = { "Lock", "Natural", "Off" }
+  local function setCameraMode(mode)
+    if mode ~= "Natural" and mode ~= "Off" then mode = "Lock" end
+    Settings.CameraMode = mode
+    brain:configure({ cameraLock = mode ~= "Off" })
+    State.natCam = { turning = false, reactAt = nil, speed = 0, offset = 0 }
+    if UI.cameraMode then pcall(function() UI.cameraMode:Select(mode) end) end
+    if Panel then Panel.refresh() end
+  end
+  -- HUMANIZE: play like a person. Natural camera, a person's reaction time,
+  -- and the character turns at a limited speed instead of snapping round.
+  local function setHumanize(on)
+    on = on and true or false
+    Settings.Humanize = on
+    if on then
+      setCameraMode("Natural")
+      brain:configure({ reactionTime = 0.12, reactChance = 0.96 })
+      Settings.TurnSpeed = 600
+    else
+      setCameraMode("Lock")
+      brain:configure({ reactionTime = 0, reactChance = 1 })
+      Settings.TurnSpeed = 0
+    end
+    notify("Undying Hero AI", on and "Humanize ON: natural camera, human reactions" or "Humanize OFF: camera lock, instant reactions")
+    if UI.humanToggle then pcall(function() UI.humanToggle:Set(on) end) end
+    if Panel then Panel.refresh() end
+  end
+
+  -- TARGET LOCK: fight one chosen player and nobody else, for as long as the
+  -- lock is on (through their deaths and respawns). Everyone else is still
+  -- watched all the way round: their attacks are blocked and dodged, they are
+  -- just never chosen as the target.
+  local function lockedName()
+    if Settings.TargetMode == "Selected Player" then return Settings.SelectedPlayer end
+    return nil
+  end
+  local function lockOnto(name)
+    if name == nil or name == "" then
+      Settings.SelectedPlayer = nil
+      if Settings.TargetMode == "Selected Player" then Settings.TargetMode = "Nearest Player" end
+      notify("Undying Hero AI", "Target lock OFF: fights the nearest player")
+    else
+      Settings.SelectedPlayer = name
+      Settings.TargetMode = "Selected Player"
+      if not brain.cfg.fightMode then brain:configure({ fightMode = true }) end
+      notify("Undying Hero AI", "Locked onto " .. tostring(name))
+    end
+    brain.targetId = nil     -- drop whoever it was on
+    if UI.targetMode then pcall(function() UI.targetMode:Select(Settings.TargetMode) end) end
+    if UI.lockDropdown then pcall(function() UI.lockDropdown:Select(Settings.SelectedPlayer) end) end
+    if UI.fightToggle then pcall(function() UI.fightToggle:Set(brain.cfg.fightMode) end) end
+    if Panel then Panel.refresh() end
+  end
+  local function toggleLock()
+    if lockedName() then lockOnto(nil); return end
+    local model = State.targetModel
+    local player = model and Players:GetPlayerFromCharacter(model)
+    if not player then
+      -- nobody targeted yet: the nearest player who isn't a friend
+      local _, _, root = nil, nil, nil
+      pcall(function() root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") end)
+      local best = 1e9
+      for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer and not isFriend(p) then
+          local r = p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+          if r and root then
+            local d = (r.Position - root.Position).Magnitude
+            if d < best then best, player = d, p end
+          end
+        end
+      end
+    end
+    if player then lockOnto(player.Name) else notify("Undying Hero AI", "No player near to lock onto") end
   end
 
   ------------------------------------------------------------------------------
@@ -5342,7 +5701,7 @@ local function main()
     keyGate[name] = t
     fn()
   end
-  local function toggleAI() gated("ai", function() setEnabled(not State.enabled) end) end
+  local function toggleAI() gated("ai", function() setEnabled(not State.enabled, State.enabled and "AI OFF: AI key" or nil) end) end
   local function toggleFight() gated("fight", function() setFightMode(not brain.cfg.fightMode) end) end
   local function toggleTrap() gated("trap", function() setPunchTrap(not brain.cfg.punchTrap) end) end
   local function friendKeyPressed() gated("friend", friendCurrentTarget) end
@@ -5414,6 +5773,7 @@ local function main()
       "menu items that failed: " .. tostring(State.uiErrors),
       "VirtualInputManager: " .. tostring(VIM ~= nil) .. "   controls module: " .. tostring(Controls and true or false),
       "AI on: " .. tostring(State.enabled) .. "   runtime errors: " .. State.errors .. "   last: " .. tostring(State.lastError),
+      "last switched off by: " .. tostring(State.offWhy or "-"),
       "start-up: " .. table.concat(Boot.log, " > "),
     }, "\n")
   end
@@ -5540,6 +5900,28 @@ local function main()
 
   local function buildUI()
     local vw, vh = viewport()
+    -- note which screen guis exist now: whatever appears while the window is
+    -- built belongs to the menu, and punches must never be clicked onto it
+    local before, hosts = {}, {}
+    pcall(function() hosts[#hosts + 1] = guiHost() end)
+    pcall(function() hosts[#hosts + 1] = game:GetService("CoreGui") end)
+    pcall(function() hosts[#hosts + 1] = LocalPlayer:FindFirstChildOfClass("PlayerGui") end)
+    for _, h in ipairs(hosts) do
+      pcall(function() for _, c in ipairs(h:GetChildren()) do before[c] = true end end)
+    end
+    local function noteMenuGuis()
+      State.menuGuis = State.menuGuis or {}
+      for _, h in ipairs(hosts) do
+        pcall(function()
+          for _, c in ipairs(h:GetChildren()) do
+            if not before[c] and c:IsA("ScreenGui") and string.sub(c.Name, 1, 13) ~= "UndyingHeroAI" then
+              before[c] = true
+              State.menuGuis[#State.menuGuis + 1] = c
+            end
+          end
+        end)
+      end
+    end
     local okWin, win = pcall(function()
       return WindUI:CreateWindow({
         Title = "Undying Hero AI",
@@ -5557,6 +5939,8 @@ local function main()
       return
     end
     Window = win
+    noteMenuGuis()
+    task.delay(1, noteMenuGuis)     -- some of it is created a moment later
     pcall(function() Window:SetToggleKey(Enum.KeyCode.RightShift) end)
     pcall(function()
       Window:EditOpenButton({ Title = "Undying Hero AI", Icon = "bot", CornerRadius = UDim.new(0, 12),
@@ -5567,7 +5951,15 @@ local function main()
     local Main = newTab({ Title = "Main", Icon = "bot" })
     UI.status = Main:Paragraph({ Title = "Status", Desc = statusText() })
     UI.enabledToggle = Main:Toggle({ Title = "AI Enabled", Desc = "Master switch. Off = you have control back (camera, movement, keys)",
-      Value = false, Callback = function(v) setEnabled(v) end })
+      Value = false, Callback = function(v)
+        v = v and true or false
+        if selfClicked() and v ~= State.enabled then
+          -- that was our own punch landing on the menu, not you
+          task.delay(0, function() pcall(function() UI.enabledToggle:Set(State.enabled) end) end)
+          return
+        end
+        setEnabled(v, (not v) and "AI OFF: switched off in the menu" or nil)
+      end })
     UI.keys.toggle = Main:Keybind({ Title = "AI on/off key", Desc = "Press to switch the AI on or off", Value = Settings.ToggleKey,
       Callback = function() toggleAI() end })
     UI.charPick = Main:Dropdown({ Title = "Character", Desc = "Which TSB character you're playing. Auto-detect reads your moves from the game",
@@ -5578,13 +5970,46 @@ local function main()
         if v ~= cur then setCharacter(v) end
       end })
     UI.fightToggle = Main:Toggle({ Title = "Fight Mode", Desc = "Lock onto a target and fight it. Off = defend only",
-      Value = brain.cfg.fightMode, Callback = function(v) setFightMode(v) end })
+      Value = brain.cfg.fightMode, Callback = function(v)
+        v = v and true or false
+        if selfClicked() and v ~= brain.cfg.fightMode then
+          task.delay(0, function() pcall(function() UI.fightToggle:Set(brain.cfg.fightMode) end) end)
+          return
+        end
+        setFightMode(v)
+      end })
     UI.keys.fight = Main:Keybind({ Title = "Fight mode key", Desc = "Press to switch fight mode", Value = Settings.FightKey,
       Callback = function() toggleFight() end })
     UI.trapToggle = Main:Toggle({ Title = "PUNCH TRAP mode", Desc = "Stays glued to them: 3 M1s, downslam, forward dash into their wake-up, repeat. They stay stunned",
-      Value = brain.cfg.punchTrap, Callback = function(v) setPunchTrap(v) end })
+      Value = brain.cfg.punchTrap, Callback = function(v)
+        v = v and true or false
+        if selfClicked() and v ~= brain.cfg.punchTrap then
+          task.delay(0, function() pcall(function() UI.trapToggle:Set(brain.cfg.punchTrap) end) end)
+          return
+        end
+        setPunchTrap(v)
+      end })
+    UI.humanToggle = Main:Toggle({ Title = "Humanize", Desc = "Play like a person: no camera lock (the view turns toward the enemy naturally), human reaction time, and the character turns instead of snapping round",
+      Value = Settings.Humanize == true, Callback = function(v)
+        v = v and true or false
+        if v ~= (Settings.Humanize == true) and not selfClicked() then setHumanize(v) end
+      end })
     UI.keys.trap = Main:Keybind({ Title = "Punch trap key", Desc = "Press to switch punch trap mode", Value = Settings.TrapKey,
       Callback = function() toggleTrap() end })
+    UI.lockDropdown = Main:Dropdown({ Title = "Lock onto player", Desc = "Pick a player: it fights only them until you unlock (it still blocks and dodges everyone else)",
+      Values = playerNames(), AllowNone = true,
+      Callback = function(v)
+        if type(v) == "table" then v = v[1] or v.Title end
+        if v ~= lockedName() then lockOnto(v) end
+      end })
+    Main:Button({ Title = "Lock onto my target / the nearest player", Desc = "Same as the LOCK button on the panel",
+      Callback = function() if not lockedName() then toggleLock() end end })
+    Main:Button({ Title = "Unlock", Desc = "Back to fighting the nearest player",
+      Callback = function() if lockedName() then lockOnto(nil) end end })
+    Main:Button({ Title = "Refresh the player list",
+      Callback = function() pcall(function() UI.lockDropdown:Refresh(playerNames()) end) end })
+    UI.keys.lock = Main:Keybind({ Title = "Lock key", Desc = "Lock onto your current target (or the nearest player); press again to unlock", Value = Settings.LockKey,
+      Callback = function() toggleLock() end })
     UI.targetMode = Main:Dropdown({ Title = "Target Mode", Values = TARGET_MODES, Value = Settings.TargetMode,
       Callback = function(v)
         if type(v) == "table" then v = v[1] or v.Title end
@@ -5595,7 +6020,7 @@ local function main()
     Main:Toggle({ Title = "On-screen buttons", Desc = "The small AI / Fight / Friend / Menu panel on the left of the screen",
       Value = true, Callback = function(v) if Panel then Panel.setVisible(v and true or false) end end })
     Main:Button({ Title = "Panic: stop everything", Desc = "Releases every key and turns the AI off",
-      Callback = function() setEnabled(false) end })
+      Callback = function() if not selfClicked() then setEnabled(false, "AI OFF: Panic button") end end })
 
     -- COMBAT
     local Combat = newTab({ Title = "Combat", Icon = "swords" })
@@ -5657,7 +6082,18 @@ local function main()
 
     -- CAMERA & MOVEMENT
     local Cam = newTab({ Title = "Camera & Movement", Icon = "camera" })
-    brainToggle(Cam, "Camera Lock", "Keep the camera on the target", "cameraLock")
+    UI.cameraMode = Cam:Dropdown({ Title = "Camera mode", Desc = "Lock: snaps onto the target. Natural: no lock, the view turns toward the target like a person moving the camera. Off: you move the camera",
+      Values = CAMERA_MODES, Value = Settings.CameraMode,
+      Callback = function(v)
+        if type(v) == "table" then v = v[1] or v.Title end
+        if v ~= Settings.CameraMode then setCameraMode(v) end
+      end })
+    Cam:Slider({ Title = "Natural camera: turn speed", Desc = "Fastest turn in degrees per second", Step = 10,
+      Value = { Min = 90, Max = 720, Default = Settings.NaturalSpeed },
+      Callback = function(v) Settings.NaturalSpeed = math.max(30, tonumber(v) or 260) end })
+    Cam:Slider({ Title = "Natural camera: dead zone", Desc = "No correction while the target is within this many degrees of the middle", Step = 1,
+      Value = { Min = 0, Max = 30, Default = Settings.NaturalDeadzone },
+      Callback = function(v) Settings.NaturalDeadzone = math.max(0, tonumber(v) or 10) end })
     brainToggle(Cam, "Face Target", "Turn the character to face the target", "faceTarget")
     brainToggle(Cam, "Strafe", "Circle the target instead of walking straight in", "strafe")
     Cam:Slider({ Title = "Camera smoothing %", Step = 1, Value = { Min = 0, Max = 95, Default = math.floor(Settings.CameraSmoothing * 100) },
@@ -5807,13 +6243,20 @@ local function main()
   local function buildPanel(full)
     local P = { buttons = {}, visible = true, collapsed = false, full = full }
     local W, BTN_H, GAP, TITLE_H, STATUS_H = 220, 34, 6, 30, full and 64 or 44
-    local keys = { "AI", "Char", "Fight", "Trap", "Friend", "Target" }
+    local keys = { "AI", "Char", "Fight", "Trap", "Lock", "Friend", "Target" }
     if Window then keys[#keys + 1] = "Menu" end
     if full then
       keys[#keys + 1] = "CamLock"
       keys[#keys + 1] = "Player"
       keys[#keys + 1] = "AddFriend"
       keys[#keys + 1] = "RemoveFriend"
+    end
+    -- a phone held sideways is about 360 px tall: shrink the buttons to fit
+    local _, screenH = viewport()
+    local room = screenH - 24 - TITLE_H - STATUS_H - 10
+    if #keys * (BTN_H + GAP) > room then
+      GAP = 4
+      BTN_H = math.max(20, math.floor(room / #keys) - GAP)
     end
     local bodyH = #keys * (BTN_H + GAP) + STATUS_H + 10
 
@@ -5884,10 +6327,13 @@ local function main()
         b.Fight.BackgroundColor3 = brain.cfg.fightMode and COLORS.on or COLORS.btn
         b.Trap.Text = brain.cfg.punchTrap and "PUNCH TRAP: ON" or "PUNCH TRAP: OFF"
         b.Trap.BackgroundColor3 = brain.cfg.punchTrap and COLORS.on or COLORS.btn
+        local ln = lockedName()
+        b.Lock.Text = ln and ("LOCKED: " .. tostring(ln) .. " (tap = unlock)") or "LOCK ONTO A PLAYER"
+        b.Lock.BackgroundColor3 = ln and COLORS.on or COLORS.btn
         b.Friend.Text = "FRIEND MY TARGET"
         b.Target.Text = "TARGET: " .. Settings.TargetMode
         if b.Menu then b.Menu.Text = "OPEN / CLOSE MENU" end
-        if b.CamLock then b.CamLock.Text = "CAMERA LOCK: " .. (brain.cfg.cameraLock and "ON" or "OFF") end
+        if b.CamLock then b.CamLock.Text = "CAMERA: " .. string.upper(Settings.CameraMode) end
         if b.Player then b.Player.Text = "PLAYER: " .. (Settings.FriendPick or "tap to pick") end
         if b.AddFriend then b.AddFriend.Text = "ADD PLAYER AS FRIEND" end
         if b.RemoveFriend then b.RemoveFriend.Text = "REMOVE PLAYER FROM FRIENDS" end
@@ -5910,6 +6356,7 @@ local function main()
       local b = P.buttons[key]
       if not b then return end
       local handler = function()
+        if selfClickedOn(b) then return end      -- our own punch landed on this button
         local ok, err = pcall(fn)
         if not ok then warn("[UndyingHeroAI] button " .. key .. ": " .. tostring(err)) end
         P.refresh()
@@ -5918,7 +6365,7 @@ local function main()
       if not ok then pcall(function() track(b.MouseButton1Click:Connect(handler)) end) end
     end
 
-    on("AI", function() setEnabled(not State.enabled) end)
+    on("AI", function() setEnabled(not State.enabled, State.enabled and "AI OFF: AI button" or nil) end)
     on("Fight", function() setFightMode(not brain.cfg.fightMode) end)
     on("Trap", function() setPunchTrap(not brain.cfg.punchTrap) end)
     on("Char", function()
@@ -5928,6 +6375,7 @@ local function main()
       for k, n in ipairs(list) do if n == cur then i = k end end
       setCharacter(list[i % #list + 1])
     end)
+    on("Lock", toggleLock)
     on("Friend", friendCurrentTarget)
     on("Target", function()
       local i = 1
@@ -5936,7 +6384,11 @@ local function main()
       if UI.targetMode then pcall(function() UI.targetMode:Select(Settings.TargetMode) end) end
     end)
     on("Menu", function() if Window then Window:Toggle() end end)
-    on("CamLock", function() brain:configure({ cameraLock = not brain.cfg.cameraLock }) end)
+    on("CamLock", function()
+      local i = 1
+      for k, m in ipairs(CAMERA_MODES) do if m == Settings.CameraMode then i = k end end
+      setCameraMode(CAMERA_MODES[i % #CAMERA_MODES + 1])
+    end)
     on("Player", function()
       local names = playerNames()
       if #names == 0 then
@@ -6052,13 +6504,16 @@ local function main()
       if UserInputService:GetFocusedTextBox() then return end
       local name = input.KeyCode.Name
       local sent = Input.sentAt[name]
-      if sent and os.clock() - sent < 0.3 then return end   -- a key the AI itself pressed
+      -- a key the AI itself pressed or is holding (its presses can arrive late on a slow frame)
+      if Input.held[name] or (sent and os.clock() - sent < 1.0) then return end
       if name == keyFor("toggle", Settings.ToggleKey) then toggleAI()
       elseif name == keyFor("fight", Settings.FightKey) then toggleFight()
       elseif name == keyFor("trap", Settings.TrapKey) then toggleTrap()
+      elseif name == keyFor("lock", Settings.LockKey) then toggleLock()
       elseif name == keyFor("friend", Settings.FriendKey) then friendKeyPressed()
       elseif name == "RightShift" and not Window and Panel then Panel.setVisible(not Panel.visible)
-      elseif State.enabled and Settings.TakeOverOnMove then
+      elseif State.enabled and Settings.TakeOverOnMove and not IS_TOUCH then
+        -- (on a phone there is no keyboard: every key press is the AI's own)
         local K = Settings.Keys
         if name == K.Forward or name == K.Back or name == K.Left or name == K.Right or name == K.Jump then
           setEnabled(false, "You took control. Press " .. tostring(keyFor("toggle", Settings.ToggleKey))
@@ -6069,7 +6524,7 @@ local function main()
   end))
   -- the same with a gamepad: moving the left stick or pressing A takes over
   track(UserInputService.InputChanged:Connect(function(input, processed)
-    if processed or not State.enabled or not Settings.TakeOverOnMove then return end
+    if processed or not State.enabled or not Settings.TakeOverOnMove or IS_TOUCH then return end
     pcall(function()
       if input.KeyCode == Enum.KeyCode.Thumbstick1 and input.Position.Magnitude > 0.6
          and string.find(input.UserInputType.Name, "Gamepad", 1, true) then
@@ -6116,7 +6571,9 @@ local function main()
   end
   track(Players.PlayerAdded:Connect(refreshPlayers))
   track(Players.PlayerRemoving:Connect(function(p)
-    if p.Name == Settings.SelectedPlayer then Settings.SelectedPlayer = nil end
+    if p.Name == Settings.SelectedPlayer then
+      if lockedName() then lockOnto(nil) else Settings.SelectedPlayer = nil end
+    end
     if p.Name == Settings.FriendPick then Settings.FriendPick = nil end
     task.defer(refreshPlayers)
   end))
