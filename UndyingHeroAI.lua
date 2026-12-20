@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   UNDYING HERO AI  ::  an AI that plays The Strongest Battlegrounds
-  Version 3.1.0-exp   (single-file build)
+  Version 3.2.0-exp   (single-file build)
 ================================================================================
 
   WHAT THIS IS
@@ -45,6 +45,28 @@
     Combat tab -> "Character styles" switches this off (generic combos).
     Wall combos: when the game offers one (someone knocked into a wall) it
     takes it at once.
+
+  THE PHONE-SIZED NETWORK (new in 3.2)
+    About 20,000 weights (20,420), thirty times the 3.1 one, and built to
+    stay cheap on a phone:
+    * Memory: it is fed the last eight looks at a player (about 1.6 s of
+      what they did), so it learns sequences: "a guard follows their punch".
+    * A fingerprint per player: eight numbers per player name that are
+      learned along with the network, so the same network behaves
+      differently for different people. Saved in the training file.
+    * The crowd: how many others are close, how near, whether anyone is
+      behind, how many are hostile.
+    * Four predictions for the next 0.4 s: attack, guard, dash, counter.
+      They feed the simulated exchanges and the thinking view.
+    * Speed: one player is looked at per update, each at most five times a
+      second; at most two learning steps per update; weights are saved to
+      four decimals. Measured cost in the test: about 0.2 ms per update on
+      the test machine.
+    Why not 100 million weights: this script stores a number in 16 bytes
+    (1.6 GB for 100 million), and one pass through that many would take
+    about a second on a phone, where it has to decide 60 times a second.
+    Also: armored and invincible moves it recognises are not punched into
+    (Combat tab -> Don't punch into armor).
 
   PUNCHING WHEN NEAR, AND THE NEURAL NETWORK (new in 3.1)
     * Up close it punches. 3.0 made it stand behind its guard next to people:
@@ -358,7 +380,7 @@ local Brain = (function()
 --@@BRAIN_BEGIN
 local Brain = {}
 Brain.__index = Brain
-Brain.VERSION = "3.1.0-exp"
+Brain.VERSION = "3.2.0-exp"
 
 local sqrt, abs, floor, exp, log = math.sqrt, math.abs, math.floor, math.exp, math.log
 local cos, sin = math.cos, math.sin
@@ -901,12 +923,19 @@ function NN:forward(x)
     acts[l + 1] = out
   end
   self.acts = acts
-  return a[1]
+  return a[1], a
 end
--- one step of gradient descent on one sample; returns what it predicted before learning
+-- one step of gradient descent on one sample (y: a number, or one per output);
+-- returns what it predicted before learning. The gradient at the inputs is
+-- left in self.inGrad.
 function NN:train(x, y, lr)
-  local p = self:forward(x)
-  local delta = { p - y }
+  local p, outs = self:forward(x)
+  local delta = {}
+  if type(y) == "table" then
+    for j = 1, #outs do delta[j] = outs[j] - (y[j] or 0) end
+  else
+    delta[1] = p - y
+  end
   for l = #self.w, 1, -1 do
     local W, B = self.w[l], self.b[l]
     local aPrev = self.acts[l]
@@ -928,8 +957,9 @@ function NN:train(x, y, lr)
     end
     delta = back
   end
+  self.inGrad = delta
   self.steps = self.steps + 1
-  return p
+  return p, outs
 end
 function NN:count()
   local n = 0
@@ -937,7 +967,7 @@ function NN:count()
   return n
 end
 Brain.NN = NN
-local NET_SIZES = { 10, 24, 16, 1 }
+local NET_BASE, NET_CROWD, NET_OUT = 10, 4, 4      -- numbers per look at a player, about the crowd, and predictions
 
 --------------------------------------------------------------------------------
 -- FIGHTING STYLES: how each character is played. The combos are the sample
@@ -1218,6 +1248,11 @@ Brain.DEFAULTS = {
   blockGuesses = true,     -- guard animations the host could only guess at (the Roblox host turns this off)
   simWait = true,          -- allow the simulated plan "guard up, let them swing" (the Roblox host turns this off)
   learnLive = true,        -- train the attack-predictor network while playing
+  netHidden = { 24, 16 },  -- hidden layers (the Roblox host asks for { 128, 64 })
+  netHistory = 1,          -- how many past looks at a player go in (the Roblox host: 8, about 1.6 s)
+  netEmbed = 0,            -- size of each player's learned fingerprint (the Roblox host: 8)
+  netBudget = 2,           -- learning steps per update at most (keeps every frame cheap)
+  netRate = 0.03,          -- learning rate
   simulate = true,         -- play the next exchange out many times against what is known of this player, take the best plan
   simRollouts = 300,       -- simulated exchanges per plan (3 plans) each time it decides
   think = true,            -- weigh each move's chance to land where they'll be, throw the best or none
@@ -1225,6 +1260,7 @@ Brain.DEFAULTS = {
                            -- 0.35 held too many: in the arena it could no longer finish fights
   learnRoutes = true,      -- per opponent: favour the combos that have taken the most health off them
   dodgeUnblockable = true, -- a move a guard doesn't stop (grab, unblockable): dash out instead of blocking
+  respectArmor = true,     -- a move with armor or i-frames (known by id or name): don't punch into it
   standoff = false,        -- true: the old per-tactic waiting distances (circles out of reach)
   directClose = true,      -- inside 12 studs walk straight at them: no strafing, no circling
   readDownslam = true,     -- they jump at our guard mid-string: counter or dodge the downslam
@@ -1292,8 +1328,20 @@ function Brain:reset()
   self.routeBook = self.routeBook or {}     -- what has worked on each opponent (kept across resets)
   self.profiles = self.profiles or {}       -- what is known about each player (kept across resets, saved by the host)
   -- the attack predictor: will this player start an attack in the next 0.4 s?
+  -- Inputs: the last netHistory looks at the player (their recent behaviour,
+  -- oldest to newest), that player's own learned fingerprint (netEmbed
+  -- numbers), and four numbers about the crowd around us. Outputs: will
+  -- they, in the next 0.4 s, attack / guard / dash / counter?
   if not self.net then
-    self.net = NN.new(NET_SIZES, makeRng((tonumber(self.cfg.seed) or 1) + 7919))
+    local cfg = self.cfg
+    local hist = math.max(1, floor(tonumber(cfg.netHistory) or 1))
+    local emb = math.max(0, floor(tonumber(cfg.netEmbed) or 0))
+    local sizes = { hist * NET_BASE + emb + NET_CROWD }
+    local hidden = type(cfg.netHidden) == "table" and cfg.netHidden or { 24, 16 }
+    for i = 1, #hidden do sizes[#sizes + 1] = math.max(1, floor(tonumber(hidden[i]) or 16)) end
+    sizes[#sizes + 1] = NET_OUT
+    self.net = NN.new(sizes, makeRng((tonumber(cfg.seed) or 1) + 7919))
+    self.netHist, self.netEmb = hist, emb
     self.netAcc, self.netSamples = 0.5, 0
   end
   self.nextJuke = 0
@@ -1403,8 +1451,20 @@ function Brain:_profile(name)
 end
 
 function Brain:exportTraining()
-  return { v = 1, profiles = self.profiles, routeBook = self.routeBook,
-           net = { sizes = self.net.sizes, w = self.net.w, b = self.net.b, steps = self.net.steps,
+  -- weights to four decimals: the file is a third of the size and nothing is lost that matters
+  local function r4(v) return floor(v * 10000 + 0.5) / 10000 end
+  local w, bb = {}, {}
+  for l = 1, #self.net.w do
+    w[l], bb[l] = {}, {}
+    for j = 1, #self.net.w[l] do
+      local row, src = {}, self.net.w[l][j]
+      for i = 1, #src do row[i] = r4(src[i]) end
+      w[l][j] = row
+      bb[l][j] = r4(self.net.b[l][j])
+    end
+  end
+  return { v = 2, profiles = self.profiles, routeBook = self.routeBook,
+           net = { sizes = self.net.sizes, w = w, b = bb, steps = self.net.steps,
                    acc = self.netAcc, samples = self.netSamples } }
 end
 
@@ -1417,6 +1477,14 @@ function Brain:importTraining(t)
         local mine = self:_profile(name)
         for k, v in pairs(p) do
           if type(v) == "number" and v == v and mine[k] ~= nil then mine[k] = v end
+        end
+        -- their fingerprint (only if it is the right length and all numbers)
+        if type(p.emb) == "table" and #p.emb == (self.netEmb or 0) and #p.emb > 0 then
+          local okE, e = true, {}
+          for i = 1, #p.emb do
+            if fin(p.emb[i]) then e[i] = clamp(p.emb[i], -3, 3) else okE = false end
+          end
+          if okE then mine.emb = e end
         end
         n = n + 1
       end
@@ -1438,15 +1506,16 @@ function Brain:importTraining(t)
   -- the network: only if it is the same shape and every weight is a number
   local tn = t.net
   if type(tn) == "table" and type(tn.w) == "table" and type(tn.b) == "table" and type(tn.sizes) == "table" then
-    local same = #tn.sizes == #NET_SIZES
-    for i = 1, #NET_SIZES do if tn.sizes[i] ~= NET_SIZES[i] then same = false end end
+    local SZ = self.net.sizes
+    local same = #tn.sizes == #SZ
+    for i = 1, #SZ do if tn.sizes[i] ~= SZ[i] then same = false end end
     local good = same
     if good then
-      for l = 1, #NET_SIZES - 1 do
+      for l = 1, #SZ - 1 do
         local W, B = tn.w[l], tn.b[l]
-        if type(W) ~= "table" or type(B) ~= "table" or #W ~= NET_SIZES[l + 1] then good = false; break end
+        if type(W) ~= "table" or type(B) ~= "table" or #W ~= SZ[l + 1] then good = false; break end
         for j = 1, #W do
-          if type(W[j]) ~= "table" or #W[j] ~= NET_SIZES[l] or not fin(B[j]) then good = false; break end
+          if type(W[j]) ~= "table" or #W[j] ~= SZ[l] or not fin(B[j]) then good = false; break end
           for i = 1, #W[j] do if not fin(W[j][i]) then good = false; break end end
         end
       end
@@ -1485,6 +1554,7 @@ function Brain:_simulate(me, tgt, now)
   -- the network's live guess, once it is right often enough to be worth mixing in
   if cfg.learnLive and self.net.steps >= 300 and self.netAcc >= 0.7 and m.pAtk then
     pSwing = clamp(0.5 * pSwing + 0.5 * m.pAtk, 0.05, 0.9)
+    if m.pBlk then pBlock = clamp(0.6 * pBlock + 0.4 * m.pBlk, 0.02, 0.98) end
   end
   local pCounter = 0
   if m.hasCounter and self:_up(m, "counter") then
@@ -1635,6 +1705,8 @@ function Brain:_onEnemyAction(m, a, now)
   end
   if a == "counter" then m.hasCounter = true end
   if a == "evasive" then self:_log("enemy_evasive", tostring(m.class)) end
+  if ATTACK[a] then m.evA = now elseif a == "block" then m.evB = now elseif a == "dash" then m.evD = now
+  elseif a == "counter" then m.evC = now end
   local prof = m.prof
   if prof then
     if ATTACK[a] then prof.swings = prof.swings + 1
@@ -2049,41 +2121,106 @@ function Brain:_features(o, m, now)
   }
 end
 
+-- The network's input for one player: their last looks, their fingerprint,
+-- and the crowd (how many others are close, how near the nearest one is,
+-- whether anyone is behind us, how many are hostile).
+function Brain:_netInput(o, m, foes, now)
+  local x = {}
+  local K = self.netHist
+  local h = m.nnHist or {}
+  local n = #h
+  for k = 1, K do
+    local f = h[n - K + k]                 -- oldest first; empty slots are zeros
+    for i = 1, NET_BASE do x[#x + 1] = f and f[i] or 0 end
+  end
+  local p = m.prof
+  if self.netEmb > 0 then
+    local e = p and p.emb
+    if p and (type(e) ~= "table" or #e ~= self.netEmb) then
+      e = {}
+      for i = 1, self.netEmb do e[i] = 0 end
+      p.emb = e
+    end
+    for i = 1, self.netEmb do x[#x + 1] = e and e[i] or 0 end
+  end
+  local near, nearest, hostile, behind = 0, 20, 0, 0
+  local me = self._me
+  for i = 1, #foes do
+    local q = foes[i]
+    if q ~= o and q._d < 14 then
+      near = near + 1
+      if q._d < nearest then nearest = q._d end
+      if self:_hostile(q, now) then hostile = hostile + 1 end
+      if me and me.look and fin(me.look.x) and (me.look.x * q._ux + me.look.z * q._uz) < -0.2 then behind = 1 end
+    end
+  end
+  x[#x + 1] = clamp(near / 3, 0, 1)
+  x[#x + 1] = nearest / 20
+  x[#x + 1] = clamp(hostile / 3, 0, 1)
+  x[#x + 1] = behind
+  return x
+end
+
+-- Speed: the network is never run for everyone every frame. One player is
+-- looked at per update (round robin, each at most five times a second), and
+-- at most cfg.netBudget learning steps are taken per update; answers that
+-- are due wait in a short queue.
 function Brain:_learnLive(foes, now)
   if not self.cfg.learnLive then return end
   local net = self.net
+  local budget = self.cfg.netBudget or 2
+  for i = 1, #foes do
+    local m = foes[i]._m
+    local q = m and m.nnQ
+    if q then
+      while budget > 0 and q[1] and now - q[1].t >= 0.4 do
+        local sm = table.remove(q, 1)
+        local function within(t) return t ~= nil and t > sm.t and t <= sm.t + 0.4 end
+        local y = { within(m.evA) and 1 or 0, within(m.evB) and 1 or 0, within(m.evD) and 1 or 0, within(m.evC) and 1 or 0 }
+        local b = m.beats
+        if y[1] == 0 and b then
+          for k = #b, 1, -1 do
+            if b[k] > sm.t and b[k] <= sm.t + 0.4 then y[1] = 1; break end
+            if b[k] <= sm.t then break end
+          end
+        end
+        local guess = net:train(sm.x, y, self.cfg.netRate or 0.03)
+        budget = budget - 1
+        -- the fingerprint learns too: the gradient at its inputs
+        local e = sm.emb
+        if e and net.inGrad then
+          local off = self.netHist * NET_BASE
+          for k = 1, #e do e[k] = clamp(e[k] - 0.05 * (net.inGrad[off + k] or 0), -3, 3) end
+        end
+        local right = ((guess >= 0.5) and 1 or 0) == y[1]
+        self.netAcc = self.netAcc + ((right and 1 or 0) - self.netAcc) * 0.02
+        self.netSamples = self.netSamples + 1
+      end
+      while q[1] and now - q[1].t > 1.5 do table.remove(q, 1) end      -- too old to be worth a step
+    end
+  end
+  -- one look per update, at whoever has waited longest
+  local pick, oldest = nil, now
   for i = 1, #foes do
     local o = foes[i]
     local m = o._m
-    if m then
-      -- answers that are due: did an attack start in the 0.4 s after the sample?
-      local q = m.nnQ
-      if q then
-        while q[1] and now - q[1].t >= 0.4 do
-          local sm = table.remove(q, 1)
-          local y = 0
-          local b = m.beats
-          if b then
-            for k = #b, 1, -1 do
-              if b[k] > sm.t and b[k] <= sm.t + 0.4 then y = 1; break end
-              if b[k] <= sm.t then break end
-            end
-          end
-          local guess = net:train(sm.x, y, 0.03)
-          local right = ((guess >= 0.5) and 1 or 0) == y
-          self.netAcc = self.netAcc + ((right and 1 or 0) - self.netAcc) * 0.02
-          self.netSamples = self.netSamples + 1
-        end
-      end
-      if o._d <= 14 and not o.ragdolled and now - (m.nnAt or -10) >= 0.2 then
-        m.nnAt = now
-        local x = self:_features(o, m, now)
-        m.pAtk = net:forward(x)
-        q = q or {}
-        m.nnQ = q
-        if #q < 8 then q[#q + 1] = { x = x, t = now } end
-      end
+    if m and o._d <= 14 and not o.ragdolled and now - (m.nnAt or -10) >= 0.2 and (m.nnAt or -10) < oldest then
+      pick, oldest = o, m.nnAt or -10
     end
+  end
+  if pick then
+    local m = pick._m
+    m.nnAt = now
+    local h = m.nnHist or {}
+    m.nnHist = h
+    h[#h + 1] = self:_features(pick, m, now)
+    if #h > self.netHist then table.remove(h, 1) end
+    local x = self:_netInput(pick, m, foes, now)
+    local _, outs = net:forward(x)
+    m.pAtk, m.pBlk, m.pDash, m.pCtr = outs[1], outs[2], outs[3], outs[4]
+    local q = m.nnQ or {}
+    m.nnQ = q
+    if #q < 8 then q[#q + 1] = { x = x, t = now, emb = m.prof and m.prof.emb or nil } end
   end
 end
 
@@ -3736,6 +3873,29 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
     return self:_kite(it, me, tgt, free, now, lat)
   end
 
+  -- An armored or invincible move (known by its id or name): punches don't
+  -- stop it, so punching on just eats it. Stop the string. If a guard holds
+  -- it, guard; a move a guard doesn't hold is dashed out of in _defend.
+  if cfg.respectArmor and tgt.attackArmor and tgt.attacking and not tgt.ragdolled then
+    self.route = nil
+    self.stats.armorHolds = (self.stats.armorHolds or 0) + 1
+    local reach = (tonumber(tgt.attackRange) or cfg.assumedEnemyReach) + 2
+    if d <= reach and not tgt.attackUnblockable and cfg.autoBlock and (free or self.blocking) then
+      it.block = true
+      if not self.blocking then
+        self.blocking = true
+        self.blockStart = now
+        self.stats.block = self.stats.block + 1
+      end
+      self.blockUntil = now + 0.2
+      self:_setState(it, "BLOCK", tostring(tgt.moveName or "their move") .. " has armor: guarding, not punching into it")
+    else
+      it._desired = reach + 1.5
+      self:_setState(it, "EVADE", tostring(tgt.moveName or "their move") .. " has armor: staying out of it")
+    end
+    return
+  end
+
   -- sitting in counter stance: don't feed it (a string in progress stops too)
   if tgt.countering then
     self.route = nil
@@ -4353,6 +4513,7 @@ function Brain:update(snap, dt)
   local trap = self:_inHazard(me)
   local foes = self:_perceive(snap, me, now)
   self._foes = foes
+  self._me = me
   self:_learnLive(foes, now)
   self:_trackDamage(me, foes, now)
   local threat = self:_threat(foes, snap.projectiles, me, now)
@@ -4614,6 +4775,7 @@ function Brain:_finish(it, me, foes, tgt, snap, now)
       if tgt.action == "m1" then sees = "punch " .. tostring(sw and sw.n or 1)
       else sees = tostring(tgt.moveName or tgt.action or "attack") end
       if tgt.attackUnblockable then sees = sees .. " (can't be blocked)" end
+      if tgt.attackArmor then sees = sees .. " (armored)" end
     elseif tgt._whiffAge then sees = "swing out of reach"
     elseif tgt.recovering then sees = "recovering"
     elseif tgt.action == "dash" then sees = "dashing"
@@ -4977,6 +5139,10 @@ local function main()
     -- only guess at, not a rhythm it predicts, and it doesn't stand behind
     -- its guard waiting for them to swing. (Combat tab brings each back.)
     blockGuesses = false, expAnticipation = false, simWait = false,
+    -- the network, sized for a phone: about 20,000 weights. Eight past looks
+    -- at each player (1.6 s of their behaviour), a fingerprint of 8 numbers
+    -- per player, two hidden layers.
+    netHidden = { 128, 64 }, netHistory = 8, netEmbed = 8, netBudget = 2,
   })
 
   local State = {
@@ -5479,7 +5645,8 @@ local function main()
             elseif mv.beam then action, kind = "beam", "beam"
             elseif mv.poke or mv.ranged or mv.projectileSpeed then action, kind = "ranged", "ranged" end
             moveByName[#moveByName + 1] = { n = n, action = action, kind = kind, range = mv.range, name = mv.name,
-                                            unblockable = (mv.unblockable or mv.grab) and true or false }
+                                            unblockable = (mv.unblockable or mv.grab) and true or false,
+                                            armor = (mv.armor or mv.iframes) and true or false }
           end
         end
       end
@@ -6489,6 +6656,8 @@ local function main()
           if acting and info.move then
             o.moveName = info.move.name
             if attacking and info.move.unblockable then o.attackUnblockable = true end
+            -- armor or i-frames: punches don't stop this move (or don't touch its user)
+            if attacking and info.move.armor then o.attackArmor = true end
           end
           -- state markers on the character: a counter stance, a dash
           if marker(model, "Counter") or marker(model, "HunterCounter") or marker(model, "AtomicCounter") then
@@ -7890,6 +8059,7 @@ local function main()
     brainToggle(Combat, "Read forward dashes", "Someone dashing at you from up to 20 studs: side dash out of the line, or block it", "expRushRead")
     brainToggle(Combat, "Stay out of effects", "Walk around tornadoes, coffins and other lingering effects; dash out when one holds you", "avoidHazards")
     brainToggle(Combat, "Don't get sandwiched", "Two on one: back out until both enemies are in front before attacking (people only standing near don't count)", "flankGuard")
+    brainToggle(Combat, "Don't punch into armor", "A move with armor or invincibility that it recognises: stop the string and guard it (or stay out of it) instead of punching on", "respectArmor")
     brainToggle(Combat, "Dodge what can't be blocked", "A grab or an unblockable move it recognises: side dash or back dash out instead of guarding", "dodgeUnblockable")
     Combat:Toggle({ Title = "Show detected attacks", Desc = "Red highlight on whoever is attacking it, and a red line along the path of a thrown object it sees coming",
       Value = Settings.ShowThreats, Callback = function(v) Settings.ShowThreats = v and true or false end })

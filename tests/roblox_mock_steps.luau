@@ -701,7 +701,7 @@ do
     api.brain.cfg.blockGuesses == false and api.brain.cfg.simWait == false and api.brain.cfg.expAnticipation == false)
   check("the panel has the logged counter", api.Panel.buttons.Logged ~= nil and string.find(api.Panel.buttons.Logged.Text, "LOGGED", 1, true) ~= nil,
     api.Panel.buttons.Logged and api.Panel.buttons.Logged.Text)
-  check("the counter text lists the network", string.find(api.LoggedText(), "Neural network: 681 weights", 1, true) ~= nil, api.LoggedText())
+  check("the counter text lists the phone-sized network", string.find(api.LoggedText(), "Neural network: 20420 weights", 1, true) ~= nil, api.LoggedText())
   RunFrames(15)
   E["Live learning (neural network)"]:Set(false)
   check("live learning switches off from the menu", api.brain.cfg.learnLive == false)

@@ -1588,7 +1588,7 @@ do
   local lg = b:learned()
   check("it learns live: samples logged", lg.samples >= 400 and lg.steps >= 400, lg.samples)
   check("and gets better than a coin flip at predicting their attacks", lg.acc >= 0.7, lg.acc)
-  check("the network has its 681 weights", lg.weights == 681, lg.weights)
+  check("the default (small) network has 828 weights", lg.weights == 828, lg.weights)
   check("looks at players are counted", lg.observed >= 2000, lg.observed)
   -- switched off: it stops learning
   local b2 = Brain.new({ seed = 1702, learnLive = false })
@@ -1597,7 +1597,8 @@ do
   -- the network is saved and loaded with the training
   local fresh = Brain.new({ seed = 1703 })
   fresh:importTraining(b:exportTraining())
-  check("the trained network is loaded back", fresh.net.steps == b.net.steps and fresh.net.w[1][1][1] == b.net.w[1][1][1])
+  check("the trained network is loaded back", fresh.net.steps == b.net.steps
+    and math.abs(fresh.net.w[1][1][1] - b.net.w[1][1][1]) < 1e-4)
   local bad = Brain.new({ seed = 1704 })
   local w0 = bad.net.w[1][1][1]
   bad:importTraining({ net = { sizes = { 3, 3, 1 }, w = {}, b = {} } })
@@ -1621,6 +1622,113 @@ do
   local r4 = b4:update(snap(0.05, me(), { foe(1, 0, -4, { action = "m1", attacking = true, attackKind = "melee", attackRange = 6,
     actionT = 0, actionSure = true, look = { x = 0, z = 1 } }) }), 0.05)
   check("a punch it recognises is still guarded", r4.block == true, r4.state)
+end
+
+
+-- 48. what beats our techniques: armor
+do
+  local function armored(extra)
+    local e = { action = "skill", attacking = true, attackKind = "melee", attackRange = 7, actionT = 0, actionSure = true,
+                attackArmor = true, moveName = "Beatdown", look = { x = 0, z = 1 } }
+    if extra then for k, val in pairs(extra) do e[k] = val end end
+    return e
+  end
+  -- mid-string, they start an armored move: stop punching, guard it
+  local b = Brain.new({ seed = 1801, reactChance = 1, reactionTime = 0, useSkills = false, autoCounter = false, autoDash = false })
+  b:update(snap(0, me(), { foe(1, 0, -3, { look = { x = 0, z = 1 }, stunned = true }) }), 0.05)
+  check("a string is running", b.route ~= nil)
+  local m1s, blocks = 0, 0
+  for i = 1, 12 do
+    local r = b:update(snap(0.3 + i * 0.05, me(), { foe(1, 0, -3, armored({ actionT = 0.3 })) }), 0.05)
+    if r.m1 then m1s = m1s + 1 end
+    if r.block then blocks = blocks + 1 end
+  end
+  check("no punch thrown into an armored move", m1s == 0, m1s)
+  check("it guards the armored move instead", blocks >= 8, blocks)
+  check("the string is dropped", b.route == nil)
+  -- armored and out of its reach: keep out, don't walk into it
+  local b2 = Brain.new({ seed = 1802, reactChance = 1, reactionTime = 0, useSkills = false, autoDash = false })
+  local wpos, closest = v(0, 3, 0), 99
+  for i = 1, 6 do
+    local r2 = b2:update(snap(i * 0.05, me({ pos = wpos }), { foe(1, 0, -11, armored()) }), 0.05)
+    wpos = v(wpos.x + r2.move.x * 0.8, 3, wpos.z + r2.move.z * 0.8)
+    closest = math.min(closest, 11 + wpos.z)
+  end
+  check("stays out of an armored move's reach while it is live", closest >= 7.4, closest)
+  local b2b = Brain.new({ seed = 1804, reactChance = 1, reactionTime = 0, useSkills = false, autoCounter = false, autoDash = false })
+  local r2b = b2b:update(snap(0.05, me(), { foe(1, 0, -3, armored()) }), 0.05)
+  check("the label says armored", string.find(tostring(r2b.debug.sees), "armored", 1, true) ~= nil, r2b.debug.sees)
+  -- switched off: it punches as before
+  local b3 = Brain.new({ seed = 1803, reactChance = 1, reactionTime = 0, useSkills = false, autoCounter = false, autoDash = false,
+                         respectArmor = false, autoBlock = false })
+  local punched = false
+  for i = 0, 10 do
+    local r = b3:update(snap(i * 0.05, me(), { foe(1, 0, -3, armored({ attacking = false, attackArmor = true })) }), 0.05)
+    if r.m1 then punched = true end
+  end
+  check("an armored character that isn't using the move is punched as normal", punched)
+end
+
+
+-- 49. the phone-sized network: memory, a fingerprint per player, the crowd, four predictions
+do
+  local big = { seed = 1901, reactChance = 1, reactionTime = 0, fightMode = false,
+                netHidden = { 128, 64 }, netHistory = 8, netEmbed = 8 }
+  local b = Brain.new(big)
+  check("the phone network has 20,420 weights", b:learned().weights == 20420, b:learned().weights)
+  check("its input is 8 looks x 10 numbers + an 8-number fingerprint + 4 about the crowd", b.net.sizes[1] == 92 and b.net.sizes[#b.net.sizes] == 4)
+  -- "Feinter" guards right after every punch they throw; "Masher" just keeps punching. Same looks, different people.
+  local t0 = os.clock()
+  local updates = 0
+  for i = 0, 3600 do
+    local t = i * 0.05
+    local ph = t % 1.2
+    local fe = { name = "Feinter", look = { x = 0, z = 1 } }
+    if ph < 0.4 then fe.action, fe.attacking, fe.attackKind, fe.attackRange, fe.actionT, fe.actionSure = "m1", true, "melee", 6, t - ph, true
+    elseif ph < 0.9 then fe.action, fe.blocking = "block", true end
+    b:update(snap(t, me(), { foe(1, 0, -4, fe) }), 0.05)
+    updates = updates + 1
+  end
+  local perUpdate = (os.clock() - t0) / updates * 1000
+  print(string.format("   phone network: %.3f ms per update here, %d samples, attack guesses right %d%%",
+    perUpdate, b:learned().samples, math.floor(b:learned().acc * 100 + 0.5)))
+  local lg = b:learned()
+  check("it learns live with the big network", lg.samples >= 500 and lg.acc >= 0.7, lg.acc)
+  local pf = b.profiles["Feinter"]
+  local moved = 0
+  for i = 1, #(pf.emb or {}) do moved = moved + math.abs(pf.emb[i]) end
+  check("each player gets a learned fingerprint", pf.emb ~= nil and #pf.emb == 8 and moved > 0.01, moved)
+  -- right after the Feinter's punch, the network expects the guard
+  local m = b.mem[1]
+  check("it predicts guard, attack, dash and counter", m.pAtk ~= nil and m.pBlk ~= nil and m.pDash ~= nil and m.pCtr ~= nil)
+  local sawGuardCall = false
+  for i = 3601, 3700 do
+    local t = i * 0.05
+    local ph = t % 1.2
+    local fe = { name = "Feinter", look = { x = 0, z = 1 } }
+    if ph < 0.4 then fe.action, fe.attacking, fe.attackKind, fe.attackRange, fe.actionT, fe.actionSure = "m1", true, "melee", 6, t - ph, true
+    elseif ph < 0.9 then fe.action, fe.blocking = "block", true end
+    b:update(snap(t, me(), { foe(1, 0, -4, fe) }), 0.05)
+    if ph > 0.25 and ph < 0.4 and (b.mem[1].pBlk or 0) > 0.5 then sawGuardCall = true end
+  end
+  check("it has learned their habit: a guard follows their punch", sawGuardCall)
+  -- learning never takes more than its budget per update
+  local b2 = Brain.new(big)
+  local list = {}
+  for k = 1, 6 do list[k] = foe(k, k * 2 - 7, -5, { name = "P" .. k }) end
+  for i = 0, 60 do b2:update(snap(i * 0.05, me(), list), 0.05) end
+  local s0 = b2.net.steps
+  b2:update(snap(61 * 0.05, me(), list), 0.05)
+  check("at most 2 learning steps per update, however many players", b2.net.steps - s0 <= 2, b2.net.steps - s0)
+  -- saved and loaded, fingerprints included
+  local fresh = Brain.new(big)
+  fresh:importTraining(b:exportTraining())
+  check("the big network and the fingerprints load back", fresh.net.steps == b.net.steps
+    and fresh.profiles["Feinter"].emb ~= nil and #fresh.profiles["Feinter"].emb == 8)
+  local small = Brain.new({ seed = 1902 })
+  local w0 = small.net.w[1][1][1]
+  small:importTraining(b:exportTraining())
+  check("a saved network of another size is not forced into this one", small.net.w[1][1][1] == w0)
 end
 
 print(string.format("brain spec: %d passed, %d failed", passed, failed))

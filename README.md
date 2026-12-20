@@ -110,13 +110,36 @@ New combo steps in 2.5: the mini uppercut (the 4th M1 with jump held, which laun
 
 The combos are tested for being valid (every move exists, order is right) and for being played in order. Whether each one is a true combo in the live game depends on ping and timing, and I haven't been able to check that in TSB itself. **Combat → Character styles** switches back to the generic combos.
 
+## The phone-sized network
+
+New in 3.2. The network grew from 681 weights to 20,420, and gained the things a bigger model is good for, in a form a phone can run.
+
+| Ability | How it is done here |
+|---|---|
+| Memory over time | It is fed the last eight looks at a player, about 1.6 seconds of what they did, so it learns sequences such as "a guard follows their punch" |
+| Modelling each opponent | Every player name gets a fingerprint of eight numbers that is learned along with the network, so one network behaves differently for different people. Saved in the training file |
+| Awareness of several players | Four inputs describe the crowd: how many others are close, how near the nearest is, whether anyone is behind, how many are hostile |
+| What it predicts | For the next 0.4 seconds: will they attack, guard, dash, counter. The guesses feed the simulated exchanges and show in the thinking view |
+
+Kept cheap on a phone:
+
+- one player is looked at per update, each at most five times a second;
+- at most two learning steps per update, however many players are around;
+- weights are saved to four decimals, so the training file stays small.
+
+In the test, a player who always guards right after punching is learned: after watching them, the network expects the guard, and its attack guesses are right about 90% of the time. The cost there is about 0.2 ms per update on the test machine; a phone is slower, and I haven't measured one.
+
+**Why not 100 million weights.** This script stores each number in 16 bytes, so 100 million weights is about 1.6 GB, more than Roblox gets on a phone. One pass through that many takes about a second on a phone, and the AI has to decide 60 times a second. A model that size also needs millions of examples; a fight gives a few per second. 20,000 weights is what fits.
+
+**Armor.** A move with armor or invincibility that it recognises is no longer punched into: it stops its string and guards the move, or stays out of its reach. Switch: **Combat → Don't punch into armor**.
+
 ## Punching when near, and the neural network
 
 New in 3.1.
 
 **It punches when it is near.** Version 3.0 made it stand behind its guard next to people. Two things did that: its simulated plan "let them swing first", and guarding animations it could only guess at. In the real game both are now off, and so is guarding on a predicted rhythm. It guards what it recognises: a punch or a move known by its animation id, and the game's own punch marker. A guard doesn't stop everything anyway; a grab or an unblockable move such as Normal Punch goes through it, and those it dashes out of. Each of the three can be switched back on in the **Combat** tab.
 
-**A real neural network that learns while you play.** It is a multilayer perceptron written in plain Lua: 10 inputs, two hidden layers of 24 and 16, one output, 681 weights, trained by backpropagation one sample at a time.
+**A real neural network that learns while you play.** It is a multilayer perceptron written in plain Lua, trained by backpropagation one sample at a time. In 3.1 it had 681 weights; see **The phone-sized network** above for the current one.
 
 - Five times a second, for each player within 14 studs, it takes ten numbers: distance, closing speed, whether they face the AI, their speed, time since their last attack, how often they attack, whether they are guarding, whether they are stunned, whether the AI just hit them, and whether the AI is punching.
 - 0.4 seconds later it knows the answer (did they start an attack?) and takes one learning step.
@@ -407,7 +430,7 @@ Latest results, at 90 ms simulated ping:
 
 | Check | Result |
 |---|---|
-| Brain spec (Luau) | 535 passed, 0 failed |
+| Brain spec (Luau) | 551 passed, 0 failed |
 | Roblox run: normal start on PC | 155 passed, 0 failed |
 | Roblox run: phone, no WindUI, controls fighting back | 48 passed, 0 failed |
 | Roblox run: start-up breaks halfway | 13 passed, 0 failed |
