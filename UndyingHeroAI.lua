@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   UNDYING HERO AI  ::  an AI that plays The Strongest Battlegrounds
-  Version 3.0.0-exp   (single-file build)
+  Version 3.1.0-exp   (single-file build)
 ================================================================================
 
   WHAT THIS IS
@@ -45,6 +45,29 @@
     Combat tab -> "Character styles" switches this off (generic combos).
     Wall combos: when the game offers one (someone knocked into a wall) it
     takes it at once.
+
+  PUNCHING WHEN NEAR, AND THE NEURAL NETWORK (new in 3.1)
+    * Up close it punches. 3.0 made it stand behind its guard next to people:
+      its simulated plan "let them swing first" and its guarding of
+      animations it could only guess at. In the real game both are off now,
+      and so is guarding on a predicted rhythm. It guards what it
+      recognises: a punch or a move known by its id, and the game's own
+      punch marker. A guard doesn't stop everything anyway (a grab, an
+      unblockable like Normal Punch): those it dashes out of.
+    * A real neural network, written in plain Lua: 681 weights, three
+      layers, trained by backpropagation while you play. Five times a second
+      it takes what it sees of each nearby player (distance, closing speed,
+      facing, speed, time since their last attack, how often they attack,
+      guarding, stunned, just hit, whether we are punching) and 0.4 s later
+      learns whether they started an attack. Its guess feeds the simulated
+      exchanges (how likely they are to swing first) and is shown in the
+      thinking view. It is saved with the training. It is small on purpose: a network with billions of weights
+      needs a data centre, not a script running inside the game.
+    * LOGGED on the panel (and Main tab -> What it has logged) shows the
+      counts: looks at players' positions and movement, hits it watched
+      players land, its own hits, players in its training, exchanges
+      simulated, the network's samples and how often it is right.
+      Main tab -> Live learning switches the learning off and on.
 
   THE THINKING SPACE, SIMULATIONS AND SAVED TRAINING (new in 3.0)
     * Simulation 1, the thinking space: everyone on the field as the AI
@@ -335,7 +358,7 @@ local Brain = (function()
 --@@BRAIN_BEGIN
 local Brain = {}
 Brain.__index = Brain
-Brain.VERSION = "3.0.0-exp"
+Brain.VERSION = "3.1.0-exp"
 
 local sqrt, abs, floor, exp, log = math.sqrt, math.abs, math.floor, math.exp, math.log
 local cos, sin = math.cos, math.sin
@@ -833,6 +856,90 @@ end
 -- Fills in everything a kit leaves out: move keys and defaults, role lists,
 -- approach order and combo routes. Safe to call more than once.
 --------------------------------------------------------------------------------
+-- NEURAL NETWORK: a small real one (a multilayer perceptron trained by
+-- backpropagation, one sample at a time), written out in plain Lua. Leaky
+-- ReLU hidden layers, a sigmoid output, cross-entropy loss.
+-- It is small on purpose: this runs inside the game every frame on a phone.
+--------------------------------------------------------------------------------
+local NN = {}
+NN.__index = NN
+function NN.new(sizes, rand)
+  local self = setmetatable({ sizes = sizes, w = {}, b = {}, steps = 0 }, NN)
+  for l = 1, #sizes - 1 do
+    local nin, nout = sizes[l], sizes[l + 1]
+    local W, B = {}, {}
+    local scale = sqrt(2 / nin)
+    for j = 1, nout do
+      local row = {}
+      for i = 1, nin do row[i] = (rand() * 2 - 1) * scale end
+      W[j], B[j] = row, 0
+    end
+    self.w[l], self.b[l] = W, B
+  end
+  return self
+end
+function NN:forward(x)
+  local a = x
+  local acts = { x }
+  local layers = #self.w
+  for l = 1, layers do
+    local W, B = self.w[l], self.b[l]
+    local out = {}
+    for j = 1, #W do
+      local sum = B[j]
+      local row = W[j]
+      for i = 1, #row do sum = sum + row[i] * a[i] end
+      if l == layers then
+        out[j] = 1 / (1 + exp(-clamp(sum, -30, 30)))
+      elseif sum > 0 then
+        out[j] = sum
+      else
+        out[j] = sum * 0.1
+      end
+    end
+    a = out
+    acts[l + 1] = out
+  end
+  self.acts = acts
+  return a[1]
+end
+-- one step of gradient descent on one sample; returns what it predicted before learning
+function NN:train(x, y, lr)
+  local p = self:forward(x)
+  local delta = { p - y }
+  for l = #self.w, 1, -1 do
+    local W, B = self.w[l], self.b[l]
+    local aPrev = self.acts[l]
+    local back = {}
+    for i = 1, #aPrev do back[i] = 0 end
+    for j = 1, #W do
+      local d = delta[j]
+      local row = W[j]
+      for i = 1, #row do
+        back[i] = back[i] + row[i] * d
+        row[i] = row[i] - lr * d * aPrev[i]
+      end
+      B[j] = B[j] - lr * d
+    end
+    if l > 1 then
+      for i = 1, #aPrev do
+        if aPrev[i] <= 0 then back[i] = back[i] * 0.1 end
+      end
+    end
+    delta = back
+  end
+  self.steps = self.steps + 1
+  return p
+end
+function NN:count()
+  local n = 0
+  for l = 1, #self.w do n = n + #self.w[l] * (#self.w[l][1] + 1) end
+  return n
+end
+Brain.NN = NN
+local NET_SIZES = { 10, 24, 16, 1 }
+
+--------------------------------------------------------------------------------
 -- FIGHTING STYLES: how each character is played. The combos are the sample
 -- combos from the TSB wiki's Combos page and the character techs the
 -- community uses, written in a short notation:
@@ -1108,6 +1215,9 @@ Brain.DEFAULTS = {
   counterWait = 1.2,       -- seconds to stay off someone who may be in a counter stance
   counterFresh = 0.2,      -- our own counter is only thrown this soon after their swing starts
   useStyle = true,         -- play each character its own way (Brain.STYLES): its combos, way in, crowd move
+  blockGuesses = true,     -- guard animations the host could only guess at (the Roblox host turns this off)
+  simWait = true,          -- allow the simulated plan "guard up, let them swing" (the Roblox host turns this off)
+  learnLive = true,        -- train the attack-predictor network while playing
   simulate = true,         -- play the next exchange out many times against what is known of this player, take the best plan
   simRollouts = 300,       -- simulated exchanges per plan (3 plans) each time it decides
   think = true,            -- weigh each move's chance to land where they'll be, throw the best or none
@@ -1181,6 +1291,11 @@ function Brain:reset()
   self.hazards = {}
   self.routeBook = self.routeBook or {}     -- what has worked on each opponent (kept across resets)
   self.profiles = self.profiles or {}       -- what is known about each player (kept across resets, saved by the host)
+  -- the attack predictor: will this player start an attack in the next 0.4 s?
+  if not self.net then
+    self.net = NN.new(NET_SIZES, makeRng((tonumber(self.cfg.seed) or 1) + 7919))
+    self.netAcc, self.netSamples = 0.5, 0
+  end
   self.nextJuke = 0
   self.stats = { m1 = 0, dash = 0, block = 0, counter = 0, skill = 0, ult = 0, evasive = 0,
                  predictedShots = 0, gatedSkips = 0, baits = 0, dumps = 0, anticipations = 0,
@@ -1288,7 +1403,9 @@ function Brain:_profile(name)
 end
 
 function Brain:exportTraining()
-  return { v = 1, profiles = self.profiles, routeBook = self.routeBook }
+  return { v = 1, profiles = self.profiles, routeBook = self.routeBook,
+           net = { sizes = self.net.sizes, w = self.net.w, b = self.net.b, steps = self.net.steps,
+                   acc = self.netAcc, samples = self.netSamples } }
 end
 
 function Brain:importTraining(t)
@@ -1318,6 +1435,29 @@ function Brain:importTraining(t)
       end
     end
   end
+  -- the network: only if it is the same shape and every weight is a number
+  local tn = t.net
+  if type(tn) == "table" and type(tn.w) == "table" and type(tn.b) == "table" and type(tn.sizes) == "table" then
+    local same = #tn.sizes == #NET_SIZES
+    for i = 1, #NET_SIZES do if tn.sizes[i] ~= NET_SIZES[i] then same = false end end
+    local good = same
+    if good then
+      for l = 1, #NET_SIZES - 1 do
+        local W, B = tn.w[l], tn.b[l]
+        if type(W) ~= "table" or type(B) ~= "table" or #W ~= NET_SIZES[l + 1] then good = false; break end
+        for j = 1, #W do
+          if type(W[j]) ~= "table" or #W[j] ~= NET_SIZES[l] or not fin(B[j]) then good = false; break end
+          for i = 1, #W[j] do if not fin(W[j][i]) then good = false; break end end
+        end
+      end
+    end
+    if good then
+      self.net.w, self.net.b = tn.w, tn.b
+      self.net.steps = tonumber(tn.steps) or 0
+      self.netAcc = clamp(tonumber(tn.acc) or 0.5, 0, 1)
+      self.netSamples = tonumber(tn.samples) or 0
+    end
+  end
   self.stats.trainingLoaded = n
   return true, n
 end
@@ -1342,6 +1482,10 @@ function Brain:_simulate(me, tgt, now)
   local pBlock = (p.blocks * 0.5 + blocked + 1) / (p.blocks * 0.5 + blocked + hits + 4)
   local rate = p.swings / math.max(p.seen, 6)                 -- swings per second while watched
   local pSwing = clamp(rate * 0.5 + 0.08, 0.05, 0.9)          -- they swing in the next half second
+  -- the network's live guess, once it is right often enough to be worth mixing in
+  if cfg.learnLive and self.net.steps >= 300 and self.netAcc >= 0.7 and m.pAtk then
+    pSwing = clamp(0.5 * pSwing + 0.5 * m.pAtk, 0.05, 0.9)
+  end
   local pCounter = 0
   if m.hasCounter and self:_up(m, "counter") then
     pCounter = clamp((p.counters + 1) / (p.counters + p.swings * 0.15 + 5), 0.05, 0.6)
@@ -1399,6 +1543,15 @@ end
 -- where it expects them in half a second, what they're doing, what it
 -- thinks is on cooldown, what it knows about them. For the host to draw.
 --------------------------------------------------------------------------------
+-- what has been logged and learned so far, for the host's counter
+function Brain:learned()
+  local players = 0
+  for _ in pairs(self.profiles) do players = players + 1 end
+  return { players = players, observed = self.stats.observed or 0, hitsWatched = self.stats.hitsWatched or 0,
+           myHits = self.stats.hitsSeen or 0, sims = self.stats.sims or 0, losses = self.stats.lossesLearned or 0,
+           weights = self.net:count(), samples = self.netSamples, steps = self.net.steps, acc = self.netAcc }
+end
+
 function Brain:thinkingSpace()
   local out = { ents = {}, plan = self.plan, sims = self.stats.sims or 0, target = self.targetId }
   local foes = self._foes or {}
@@ -1530,6 +1683,7 @@ function Brain:_observe(o, m, now)
     m.py = o.pos.y
   end
   if m.prof and dt > 0 and dt < 0.5 and (o._d or 99) < 60 then m.prof.seen = m.prof.seen + dt end
+  self.stats.observed = (self.stats.observed or 0) + 1       -- one more look at where someone is and how they move
   m.lastT, m.lastSeen = now, now
 
   -- action stream ("animation reading")
@@ -1807,6 +1961,14 @@ function Brain:_vet(o, m, me, now, lat)
     if age < 0.5 then o.stunned = true end
     return
   end
+  -- A guessed animation (not one known by its id or name) that isn't a hit
+  -- reaction: with blockGuesses off it is nothing to react to. The known ids
+  -- cover every character's punches; guarding guesses made the AI stand
+  -- behind its guard next to people instead of punching them.
+  if guess and not self.cfg.blockGuesses then
+    o.attacking, o.attackKind, o.attackRange = false, nil, nil
+    return
+  end
   if sw.what == "whiff" then
     o.attacking, o.attackKind = false, nil
     if age < active then o._whiffAge = age else o.recovering = true end
@@ -1862,6 +2024,66 @@ function Brain:_judgeHit(o, m, now, lat, closing)
     end
   elseif closing then
     h.judged = true     -- replaced before it could be judged: not counted either way
+  end
+end
+
+-- LIVE LEARNING. Five times a second, for everyone within 14 studs, what the
+-- AI sees of them goes in as ten numbers (distance, closing speed, whether
+-- they face us, their speed, how long since their last attack, how often
+-- they attack, guarding, stunned, just hit by us, whether we are punching).
+-- 0.4 s later it knows the answer (did they start an attack?) and the
+-- network takes one learning step on it. The network's guess is used to
+-- decide whether guarding is worth it when we can't punch.
+function Brain:_features(o, m, now)
+  local closing = -(m.vx * o._ux + m.vz * o._uz)
+  local b = m.beats
+  local since = 3
+  if b and b[#b] then since = clamp(now - b[#b], 0, 3) end
+  local p = m.prof
+  local rate = 0
+  if p then rate = clamp(p.swings / math.max(p.seen, 6), 0, 2) end
+  return {
+    clamp(o._d / 12, 0, 2), clamp(closing / 20, -1.5, 1.5), o._facing or 0, clamp(hyp(m.vx, m.vz) / 20, 0, 2),
+    since / 3, rate / 2, o.blocking and 1 or 0, (o.stunned or o.ragdolled) and 1 or 0,
+    (now - (m.hitByMeT or -100) < 0.5) and 1 or 0, (now - self.lastM1 < 0.4) and 1 or 0,
+  }
+end
+
+function Brain:_learnLive(foes, now)
+  if not self.cfg.learnLive then return end
+  local net = self.net
+  for i = 1, #foes do
+    local o = foes[i]
+    local m = o._m
+    if m then
+      -- answers that are due: did an attack start in the 0.4 s after the sample?
+      local q = m.nnQ
+      if q then
+        while q[1] and now - q[1].t >= 0.4 do
+          local sm = table.remove(q, 1)
+          local y = 0
+          local b = m.beats
+          if b then
+            for k = #b, 1, -1 do
+              if b[k] > sm.t and b[k] <= sm.t + 0.4 then y = 1; break end
+              if b[k] <= sm.t then break end
+            end
+          end
+          local guess = net:train(sm.x, y, 0.03)
+          local right = ((guess >= 0.5) and 1 or 0) == y
+          self.netAcc = self.netAcc + ((right and 1 or 0) - self.netAcc) * 0.02
+          self.netSamples = self.netSamples + 1
+        end
+      end
+      if o._d <= 14 and not o.ragdolled and now - (m.nnAt or -10) >= 0.2 then
+        m.nnAt = now
+        local x = self:_features(o, m, now)
+        m.pAtk = net:forward(x)
+        q = q or {}
+        m.nnQ = q
+        if #q < 8 then q[#q + 1] = { x = x, t = now } end
+      end
+    end
   end
 end
 
@@ -3128,6 +3350,8 @@ function Brain:_guardIdle(it, me, tgt, now)
   if now >= (self.ready.m1string or 0) then return false end
   if tgt.stunned or tgt.ragdolled or tgt.recovering or (tgt._facing or 0) < 0.3 then return false end
   if tgt._d > self.kit.m1Range + 1.5 then return false end
+  -- (The network doesn't get to drop this guard: letting it veto the guard
+  -- cost a fight in the arena. Its guess feeds the simulated exchanges.)
   it.block = true
   if not self.blocking then
     self.blocking = true
@@ -3599,7 +3823,7 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
     plan = self.plan
     if not plan or plan.id ~= tgt.id or now - plan.t > 0.6 then plan = self:_simulate(me, tgt, now) end
   end
-  if plan and plan.name == "wait" and not tgt.attacking and tgt._facing > 0.3 and cfg.autoBlock
+  if cfg.simWait and plan and plan.name == "wait" and not tgt.attacking and tgt._facing > 0.3 and cfg.autoBlock
      and now >= (self.waitDone or 0) then
     -- guard up for a moment: the simulations say they swing first
     self.waitSince = self.waitSince or now
@@ -4129,6 +4353,7 @@ function Brain:update(snap, dt)
   local trap = self:_inHazard(me)
   local foes = self:_perceive(snap, me, now)
   self._foes = foes
+  self:_learnLive(foes, now)
   self:_trackDamage(me, foes, now)
   local threat = self:_threat(foes, snap.projectiles, me, now)
   local tgt = nil
@@ -4398,6 +4623,7 @@ function Brain:_finish(it, me, foes, tgt, snap, now)
     if tr then dbg.matchup = tr.kind end
   end
   if self.thought and now - self.thought.t < 1.2 then dbg.thinks = self.thought.text end
+  if tgt and tgt._m and tgt._m.pAtk then dbg.pAtk2 = tgt._m.pAtk end
   local pl = self.plan
   if pl and now - pl.t < 1.5 then
     local names = { rush = "punch first", ["break"] = "break their guard", wait = "let them swing" }
@@ -4746,6 +4972,11 @@ local function main()
     -- already cost time (the Combat tab sliders bring a delay back)
     reactionTime = 0, reactChance = 1,
     retreatHp = 0,      -- never run at low health (Combat tab slider brings it back)
+    -- Up close it punches. It guards what it recognises (a punch or a move
+    -- known by its id, the game's own punch marker), not animations it can
+    -- only guess at, not a rhythm it predicts, and it doesn't stand behind
+    -- its guard waiting for them to swing. (Combat tab brings each back.)
+    blockGuesses = false, expAnticipation = false, simWait = false,
   })
 
   local State = {
@@ -5974,8 +6205,11 @@ local function main()
       local d = Think.dots[i]
       d.dot.Visible, d.ghost.Visible, d.face.Visible, d.name.Visible = false, false, false, false
     end
+    local lg = brain:learned()
     local lines = { "Simulation 1: tracking " .. #ts.ents .. " player(s), " .. countProfiles() .. " known in training",
-                    "Simulation 2: " .. tostring(ts.sims) .. " exchanges simulated" }
+                    "Simulation 2: " .. tostring(ts.sims) .. " exchanges simulated",
+                    string.format("Network: %d weights, %d samples learned, right %d%% of the time",
+                      lg.weights, lg.samples, math.floor(lg.acc * 100 + 0.5)) }
     local pl = ts.plan
     if pl then
       lines[#lines + 1] = string.format("Plan: %s  (punch first %.1f, break guard %.1f, let them swing %.1f)",
@@ -5991,6 +6225,29 @@ local function main()
     end
     Think.text.Text = table.concat(lines, "\n")
   end
+  -- WHAT IT HAS LOGGED: the counter behind the LOGGED button and the Main tab
+  local function loggedText()
+    local lg = brain:learned()
+    return table.concat({
+      "Looks at players' positions and movement: " .. tostring(lg.observed),
+      "Hits it watched players land: " .. tostring(lg.hitsWatched) .. "   its own hits confirmed: " .. tostring(lg.myHits),
+      "Players in its training: " .. tostring(lg.players) .. "   losses it learned from: " .. tostring(lg.losses),
+      "Exchanges simulated: " .. tostring(lg.sims),
+      string.format("Neural network: %d weights, %d samples, %d learning steps, right %d%% of the time",
+        lg.weights, lg.samples, lg.steps, math.floor(lg.acc * 100 + 0.5)),
+      "Live learning is " .. (brain.cfg.learnLive and "ON" or "OFF"),
+    }, "\n")
+  end
+  local function showLogged()
+    notify("What the AI has logged", loggedText())
+    if UI.loggedInfo then pcall(function() UI.loggedInfo:SetDesc(loggedText()) end) end
+  end
+  local function setLiveLearning(on)
+    brain:configure({ learnLive = on and true or false })
+    if UI.liveToggle then pcall(function() UI.liveToggle:Set(brain.cfg.learnLive) end) end
+    if Panel then Panel.refresh() end
+  end
+
   local function setThinkView(on)
     on = on and true or false
     Think.on = on
@@ -6796,6 +7053,11 @@ local function main()
       pcall(saveTraining)
     end
     pcall(updateThinkView, root)
+    if now() - (State.loggedAt or -10) > 1 then
+      State.loggedAt = now()
+      if UI.loggedInfo then pcall(function() UI.loggedInfo:SetDesc(loggedText()) end) end
+      if Panel then pcall(Panel.refresh) end
+    end
     local t = now()
     if t - State.pingAt > 1 then
       State.ping = readPing()
@@ -7567,6 +7829,13 @@ local function main()
         v = v and true or false
         if v ~= Think.on then setThinkView(v) end
       end })
+    UI.liveToggle = Main:Toggle({ Title = "Live learning (neural network)", Desc = "A small neural network learns while you play: from what it sees of each player it predicts whether they are about to attack. Off = it stops learning and keeps what it knows",
+      Value = brain.cfg.learnLive, Callback = function(v)
+        v = v and true or false
+        if v ~= brain.cfg.learnLive then setLiveLearning(v) end
+      end })
+    UI.loggedInfo = Main:Paragraph({ Title = "What it has logged", Desc = loggedText() })
+    Main:Button({ Title = "Show what it has logged", Desc = "Same as the LOGGED button on the panel", Callback = showLogged })
     UI.trainInfo = Main:Paragraph({ Title = "Training", Desc = "Loaded " .. tostring(State.trainingLoaded or 0) .. " player(s) from the last runs. Saved to UndyingHeroAI_training.json after every win or loss and every 30 s." })
     Main:Button({ Title = "Save training now", Callback = function()
       local ok = saveTraining()
@@ -7633,6 +7902,9 @@ local function main()
     Combat:Section({ Title = "Offense" })
     brainToggle(Combat, "Use Moves (1-4)", "Your character's four moves", "useSkills")
     brainToggle(Combat, "Use Awakening (G)", "Awaken when the bar is full", "useUltimate")
+    brainToggle(Combat, "Guard guessed animations", "Also guard animations it doesn't recognise. Off by default: it made it stand behind its guard next to people instead of punching", "blockGuesses")
+    brainToggle(Combat, "Guard on a predicted rhythm", "Raise the guard just before the next punch of a rhythm it thinks it sees. Off by default", "expAnticipation")
+    brainToggle(Combat, "Let them swing first", "Allow the simulated plan that waits behind the guard for their swing. Off by default", "simWait")
     brainToggle(Combat, "Simulate before committing", "Play the next exchange out hundreds of times against what it knows of this player (how often they guard, swing first, counter) and take the plan that comes out best", "simulate")
     brainToggle(Combat, "Think before a move", "Weigh each move's chance to land where the target will be (their speed, your ping, the move's windup); throw the best one, or none and keep punching", "think")
     brainToggle(Combat, "Learn the opponent", "Keep score of which combos take health off this player and favour those", "learnRoutes")
@@ -7856,7 +8128,7 @@ local function main()
   local function buildPanel(full)
     local P = { buttons = {}, visible = true, collapsed = false, full = full }
     local W, BTN_H, GAP, TITLE_H, STATUS_H = 220, 34, 6, 30, full and 64 or 44
-    local keys = { "AI", "Char", "Fight", "Trap", "Lock", "Think", "Friend", "Target" }
+    local keys = { "AI", "Char", "Fight", "Trap", "Lock", "Think", "Logged", "Friend", "Target" }
     if Window then keys[#keys + 1] = "Menu" end
     if full then
       keys[#keys + 1] = "CamLock"
@@ -7943,6 +8215,8 @@ local function main()
         b.Fight.BackgroundColor3 = brain.cfg.fightMode and COLORS.on or COLORS.btn
         b.Trap.Text = brain.cfg.punchTrap and "PUNCH TRAP: ON" or "PUNCH TRAP: OFF"
         b.Trap.BackgroundColor3 = brain.cfg.punchTrap and COLORS.on or COLORS.btn
+        local lgd = brain:learned()
+        b.Logged.Text = "LOGGED: " .. tostring(lgd.observed) .. " looks, " .. tostring(lgd.samples) .. " learned"
         b.Think.Text = Think.on and "THINKING VIEW: ON" or "WATCH IT THINK"
         b.Think.BackgroundColor3 = Think.on and COLORS.on or COLORS.btn
         local ln = lockedName()
@@ -7998,6 +8272,7 @@ local function main()
     end)
     on("Lock", toggleLock)
     on("Think", function() setThinkView(not Think.on) end)
+    on("Logged", showLogged)
     on("Friend", friendCurrentTarget)
     on("Target", function()
       local i = 1
@@ -8250,6 +8525,7 @@ local function main()
     SetEnabled = function(on, message) setEnabled(on, message, true) end,
     SetFightMode = setFightMode, SetFriend = setFriend, Destroy = destroy,
     SaveTraining = saveTraining, LoadTraining = loadTraining, SetThinkView = setThinkView, Think = Think,
+    LoggedText = loggedText,
     Diagnostics = diagnosticsText,
   }
 

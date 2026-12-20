@@ -110,6 +110,33 @@ New combo steps in 2.5: the mini uppercut (the 4th M1 with jump held, which laun
 
 The combos are tested for being valid (every move exists, order is right) and for being played in order. Whether each one is a true combo in the live game depends on ping and timing, and I haven't been able to check that in TSB itself. **Combat → Character styles** switches back to the generic combos.
 
+## Punching when near, and the neural network
+
+New in 3.1.
+
+**It punches when it is near.** Version 3.0 made it stand behind its guard next to people. Two things did that: its simulated plan "let them swing first", and guarding animations it could only guess at. In the real game both are now off, and so is guarding on a predicted rhythm. It guards what it recognises: a punch or a move known by its animation id, and the game's own punch marker. A guard doesn't stop everything anyway; a grab or an unblockable move such as Normal Punch goes through it, and those it dashes out of. Each of the three can be switched back on in the **Combat** tab.
+
+**A real neural network that learns while you play.** It is a multilayer perceptron written in plain Lua: 10 inputs, two hidden layers of 24 and 16, one output, 681 weights, trained by backpropagation one sample at a time.
+
+- Five times a second, for each player within 14 studs, it takes ten numbers: distance, closing speed, whether they face the AI, their speed, time since their last attack, how often they attack, whether they are guarding, whether they are stunned, whether the AI just hit them, and whether the AI is punching.
+- 0.4 seconds later it knows the answer (did they start an attack?) and takes one learning step.
+- Once it is right at least 70% of the time, its guess feeds the simulated exchanges (how likely they are to swing first) and shows in the thinking view. I first let it decide when to drop the guard; that cost a fight in the arena, so it no longer does.
+- It is saved with the training and loaded on the next run.
+
+In the test where a player punches whenever they are close, it predicts their attacks correctly more than 70% of the time after watching them.
+
+About the size: you asked for 120 billion parameters. A network that size needs hundreds of gigabytes of memory and data-centre hardware. A script running inside Roblox on a phone can afford a few hundred weights per frame, so that is what this is.
+
+**What it has logged.** Tap **LOGGED** on the panel, or look at **Main → What it has logged**:
+
+- looks at players' positions and movement;
+- hits it watched players land, and its own confirmed hits;
+- players in its training, and losses it learned from;
+- exchanges simulated;
+- the network's samples, learning steps and how often it is right.
+
+**Main → Live learning** switches the learning off and on. Off, it keeps what it knows and stops changing.
+
 ## The thinking space, simulations and saved training
 
 New in 3.0.
@@ -380,13 +407,13 @@ Latest results, at 90 ms simulated ping:
 
 | Check | Result |
 |---|---|
-| Brain spec (Luau) | 524 passed, 0 failed |
-| Roblox run: normal start on PC | 151 passed, 0 failed |
+| Brain spec (Luau) | 535 passed, 0 failed |
+| Roblox run: normal start on PC | 155 passed, 0 failed |
 | Roblox run: phone, no WindUI, controls fighting back | 48 passed, 0 failed |
 | Roblox run: start-up breaks halfway | 13 passed, 0 failed |
 | Real-game fight scenarios (9) | 62 passed, 0 failed |
 | Normal gauntlet, 12 seeds (the test requires all wins) | 12 of 12 won |
-| Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 11 of 12 won |
+| Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 9 of 12 won on this build (recent builds: 9 to 11) |
 | Brutal gauntlet (two bots attack at once, tougher bots) | 0 of 12 won |
 | Brain cost | about 0.45 ms per update in Fengari |
 | Prediction A/B at 150 ms ping, 16 seeds | Bullets hit 78% with prediction on vs 76% off; skills 50.5% vs 47.6% (measured on version 2.2) |
@@ -445,7 +472,7 @@ The breakdown of what hit the punch trap AI found two problems, both now fixed:
 
 Version 2.3 against the old movement and targeting settings (`standoff` on, `directClose` off, `stickyTarget` off), 30 fights: the new defaults won 17, the old settings 13.
 
-On Hard, version 3.0 wins 11 of 12 (2.2 won 9). With 12 seeds, runs swing by about two wins, so that is not a clear gain. Brutal still beats it every time: two bots attacking at once is its weakest spot.
+On Hard, recent versions win 9 to 11 of 12 (2.2 won 9). With 12 seeds, runs swing by about two wins, so that is not a clear gain. Brutal still beats it every time: two bots attacking at once is its weakest spot.
 
 The prediction gain is real but small, because the arena's bots move predictably. The arena is a test bed and not the real game: TSB's hitboxes, animation ids and timings differ, so tune the AnimDB and the cooldowns in `Brain.KITS` against the real game.
 

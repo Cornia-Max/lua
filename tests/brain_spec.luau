@@ -1544,5 +1544,84 @@ do
   check("bad training data is refused, not crashed on", fresh:importTraining("junk") == false and (fresh:importTraining({ profiles = { x = 5 } })) == true)
 end
 
+
+-- 47. the neural network is real and learns; guesses are not guarded when switched off
+do
+  -- backpropagation works: it learns a rule it was never told (attack when close AND facing)
+  local r = 12345
+  local function rnd() r = (r * 16807) % 2147483647; return r / 2147483647 end
+  local net = Brain.NN.new({ 2, 8, 1 }, rnd)
+  local function sample()
+    local a, b2 = rnd(), rnd()
+    return { a, b2 }, ((a > 0.5 and b2 > 0.5) and 1 or 0)
+  end
+  local function errorRate()
+    local wrong = 0
+    for _ = 1, 400 do
+      local x, y = sample()
+      if ((net:forward(x) >= 0.5) and 1 or 0) ~= y then wrong = wrong + 1 end
+    end
+    return wrong / 400
+  end
+  local before = errorRate()
+  for _ = 1, 6000 do
+    local x, y = sample()
+    net:train(x, y, 0.05)
+  end
+  local after = errorRate()
+  check("the network learns by backpropagation", after < 0.08 and after < before, before .. " -> " .. after)
+  check("it counts its weights", net:count() == 2 * 8 + 8 + 8 + 1, net:count())
+
+  -- live: someone who punches every time they are close; the predictor learns it while watching
+  local b = Brain.new({ seed = 1701, reactChance = 1, reactionTime = 0, fightMode = false })
+  for i = 0, 2400 do
+    local t = i * 0.05
+    local phase = t % 4
+    local close = phase < 2                       -- 2 s close and punching, 2 s away and idle
+    local e = { name = "Puncher" }
+    if close then
+      local n = math.floor(t / 0.4)
+      e.action, e.attacking, e.attackKind, e.attackRange, e.actionT, e.actionSure = "m1", true, "melee", 6, n * 0.4, true
+    end
+    b:update(snap(t, me(), { foe(1, 0, close and -4 or -13, e) }), 0.05)
+  end
+  local lg = b:learned()
+  check("it learns live: samples logged", lg.samples >= 400 and lg.steps >= 400, lg.samples)
+  check("and gets better than a coin flip at predicting their attacks", lg.acc >= 0.7, lg.acc)
+  check("the network has its 681 weights", lg.weights == 681, lg.weights)
+  check("looks at players are counted", lg.observed >= 2000, lg.observed)
+  -- switched off: it stops learning
+  local b2 = Brain.new({ seed = 1702, learnLive = false })
+  for i = 0, 100 do b2:update(snap(i * 0.05, me(), { foe(1, 0, -4, { name = "X" }) }), 0.05) end
+  check("live learning can be switched off", b2:learned().samples == 0)
+  -- the network is saved and loaded with the training
+  local fresh = Brain.new({ seed = 1703 })
+  fresh:importTraining(b:exportTraining())
+  check("the trained network is loaded back", fresh.net.steps == b.net.steps and fresh.net.w[1][1][1] == b.net.w[1][1][1])
+  local bad = Brain.new({ seed = 1704 })
+  local w0 = bad.net.w[1][1][1]
+  bad:importTraining({ net = { sizes = { 3, 3, 1 }, w = {}, b = {} } })
+  check("a network of another shape is not loaded", bad.net.w[1][1][1] == w0)
+
+  -- guesses not guarded (the real-game default): it punches the one in reach instead of standing behind its guard
+  local b3 = Brain.new({ seed = 1705, reactChance = 1, reactionTime = 0, blockGuesses = false, expAnticipation = false, simWait = false,
+                         useSkills = false })
+  local blocks, m1s = 0, 0
+  for i = 0, 60 do
+    local t = i * 0.05
+    local n = math.floor(t / 0.5)
+    local it = b3:update(snap(t, me(), { foe(1, 0, -3, { action = "skill", attacking = true, attackKind = "melee", attackRange = 9,
+      actionT = n * 0.5, actionSure = false, look = { x = 0, z = 1 } }) }, { guessing = true }), 0.05)
+    if it.block then blocks = blocks + 1 end
+    if it.m1 then m1s = m1s + 1 end
+  end
+  check("guessed animations: no guard, it punches", blocks <= 6 and m1s >= 6, blocks .. " blocks, " .. m1s .. " punches")
+  -- a punch it knows is still guarded with that setting
+  local b4 = Brain.new({ seed = 1706, reactChance = 1, reactionTime = 0, blockGuesses = false, autoCounter = false, autoDash = false, useSkills = false })
+  local r4 = b4:update(snap(0.05, me(), { foe(1, 0, -4, { action = "m1", attacking = true, attackKind = "melee", attackRange = 6,
+    actionT = 0, actionSure = true, look = { x = 0, z = 1 } }) }), 0.05)
+  check("a punch it recognises is still guarded", r4.block == true, r4.state)
+end
+
 print(string.format("brain spec: %d passed, %d failed", passed, failed))
 if failed > 0 then error("brain spec failed") end
