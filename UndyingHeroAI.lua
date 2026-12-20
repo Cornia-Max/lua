@@ -32,7 +32,14 @@
     * Tactic bandit (UCB1 learns which tactic works on each opponent)
     * Danger-field navigation (sampling planner over predicted hit zones)
     * Wall-combo routing (positions so knockback pins them into a wall)
-    * Time-to-kill focus targeting
+    * Time-to-kill focus targeting, weighted by who is actually threatening it
+    * Meat-shield positioning (free-for-all: keeps its target between itself
+      and the other attackers so their shots hit the target instead)
+    * Undying insurance (holds Awakening while healthy so the death-awakening
+      revive is live when HP gets low; spends it if held too long)
+    * Trade check (never starts an M1 into an enemy swing that lands first)
+    * Move confirmation (reads its own animations; a press the game ate is
+      refunded instead of leaving the AI waiting on a move that never came)
     * Director camera (cinematic framing for recording videos)
 
   Use it in a private server with people who agreed to fight it. Running
