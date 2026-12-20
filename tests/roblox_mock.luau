@@ -363,6 +363,7 @@ function MockWindUI:CreateWindow(cfg)
   function w:SetToggleKey(k) self.ToggleKey = k end
   function w:EditOpenButton() end
   function w:SelectTab() end
+  function w:Toggle() self.Closed = not self.Closed end
   function w:Destroy() self.Destroyed = true end
   MockWindUI.window = w
   return w

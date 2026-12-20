@@ -25,7 +25,7 @@ check("friends controls", E["Never attack friends"] ~= nil and E["Add as friend"
   and E["Remove from friends"] ~= nil and E["Friend my current target"] ~= nil and E["Friend-target key"] ~= nil)
 check("loading box removed after start", MockPlayerGui:FindFirstChild("UndyingHeroAI_Boot") == nil)
 check("on-screen panel built", api.Panel ~= nil and MockPlayerGui:FindFirstChild("UndyingHeroAI_Panel") ~= nil)
-check("panel hidden on PC when WindUI works", api.Panel ~= nil and api.Panel.visible == false)
+check("panel shown on PC too (always something on screen)", api.Panel ~= nil and api.Panel.visible == true)
 check("panel has a menu button", api.Panel ~= nil and api.Panel.buttons.Menu ~= nil)
 check("WindUI downloaded once", #MockHttpLog == 1, #MockHttpLog)
 check("diagnostics", string.find(api.Diagnostics(), "menu: WindUI", 1, true) ~= nil, api.Diagnostics())
@@ -167,6 +167,22 @@ for i = m1 + 1, #VIMLog do
 end
 check("no click lands on a game button", onButton == 0, onButton)
 MockGuiAt = nil
+-- the on-screen panel (shown on PC too now) is avoided as well
+api.Panel.frame.AbsolutePosition = Vector2.new(0, 0)
+api.Panel.frame.AbsoluteSize = Vector2.new(400, 720)
+RunFrames(40, world)
+local m2 = #VIMLog
+RunFrames(300, world)
+local clicks2, onPanel = 0, 0
+for i = m2 + 1, #VIMLog do
+  local e = VIMLog[i]
+  if e.kind == "mouse" and e.down then
+    clicks2 = clicks2 + 1
+    if e.x <= 410 then onPanel = onPanel + 1 end
+  end
+end
+check("still clicks with the panel and the menu on screen", clicks2 > 0, clicks2)
+check("no click lands on the on-screen panel", onPanel == 0, onPanel)
 MockWindUI.window.Closed = true
 
 -- the target despawns (died, new body): no errors, the highlight moves to the new body
@@ -183,6 +199,114 @@ RunFrames(60)
 check("new body targeted", api.State.targetModel == char2)
 check("new body highlighted", api.State.highlight ~= nil and api.State.highlight.Adornee == char2)
 check("no errors through the respawn", api.State.errors == errs0, api.State.lastError)
+
+-- every other code path, with no runtime errors allowed
+do
+  local errs = api.State.errors
+  local function pressed(from, names)
+    for i = from + 1, #VIMLog do
+      local e = VIMLog[i]
+      if e.kind == "key" and e.down and names[e.key] then return true end
+    end
+    return false
+  end
+
+  -- WASD movement
+  E["Movement method"]:Set("WASD Keys")
+  local w0 = #VIMLog
+  RunFrames(90, world)
+  check("WASD mode presses movement keys", pressed(w0, { W = true, A = true, S = true, D = true }))
+  check("WASD mode gives the controls back", ControlsState.enabled == true)
+  E["Movement method"]:Set("Humanoid:Move")
+  check("Humanoid:Move pauses them again", ControlsState.enabled == false)
+
+  -- director camera on and off
+  E["Director camera"]:Set(true)
+  RunFrames(30, world)
+  check("director camera takes the camera", workspace.CurrentCamera.CameraType == Enum.CameraType.Scriptable)
+  E["Director camera"]:Set(false)
+  RunFrames(5, world)
+  check("director camera gives it back", workspace.CurrentCamera.CameraType == Enum.CameraType.Custom)
+
+  -- a projectile flying at us
+  local thrown = NewInstance("Folder", "Thrown")
+  workspace:Add(thrown)
+  local bullet = NewPart("Bullet", MyRoot.Position + Vector3.new(0, 0, -25))
+  bullet.AssemblyLinearVelocity = Vector3.new(0, 0, 70)
+  thrown:Add(bullet)
+  RunFrames(30, function()
+    world()
+    bullet.Position = bullet.Position + Vector3.new(0, 0, 70 / 60)
+  end)
+  thrown.Parent = nil
+
+  -- NPC-only target mode
+  local npc = NewCharacter("Weakest Dummy", MyRoot.Position + Vector3.new(6, 0, 6))
+  Live:Add(npc)
+  E["Target Mode"]:Set("NPCs / Dummies Only")
+  RunFrames(30, world)
+  check("NPC mode targets the dummy", api.State.targetModel == npc)
+  E["Target Mode"]:Set("Nearest Player")
+  npc.Parent = nil
+  RunFrames(30, world)
+
+  -- animation logger and the Debug buttons
+  E["Animation logger"]:Set(true)
+  local a = char2:FindFirstChildOfClass("Humanoid"):FindFirstChildOfClass("Animator")
+  a.AnimationPlayed:Fire(NewTrack("rbxassetid://987654", 1.2))
+  check("logger records an unknown animation", api.State.unknownAnims["rbxassetid://987654"] ~= nil)
+  Clipboard = nil
+  E["Copy logged animation ids"].Callback()
+  check("copy animation ids", Clipboard ~= nil)
+  Clipboard = nil
+  E["Copy fight telemetry (JSON)"].Callback()
+  check("copy telemetry", Clipboard ~= nil)
+  Clipboard = nil
+  E["Copy diagnostics"].Callback()
+  check("copy diagnostics", type(Clipboard) == "string" and string.find(Clipboard, "executor:", 1, true) ~= nil)
+  E["Animation logger"]:Set(false)
+
+  -- sliders, toggles and buttons
+  E["Aggression %"]:Set(80)
+  check("aggression slider", math.abs(api.brain.cfg.aggression - 0.8) < 1e-6, api.brain.cfg.aggression)
+  E["Brain rate (Hz)"]:Set(20)
+  check("brain rate slider", api.Settings.BrainHz == 20)
+  E["Highlight target"]:Set(false)
+  check("highlight off removes it", api.State.highlight == nil)
+  E["Highlight target"]:Set(true)
+  E["Forget learned data"].Callback()
+  rival.UserId = 42
+  E["My Roblox friends count as friends"]:Set(true)
+  RunFrames(30, world)
+  E["My Roblox friends count as friends"]:Set(false)
+  api.SetFriend("Somebody", true)
+  E["Clear all friends"].Callback()
+  check("clear all friends", next(api.Settings.Friends) == nil)
+
+  -- on-screen panel on PC: switch it on, open and close the menu from it
+  E["On-screen buttons"]:Set(false)
+  check("panel hidden from the Main tab", api.Panel.visible == false)
+  E["On-screen buttons"]:Set(true)
+  check("panel shown from the Main tab", api.Panel.visible == true)
+  local closed0 = MockWindUI.window.Closed
+  api.Panel.buttons.Menu.Activated:Fire()
+  check("panel menu button toggles the window", MockWindUI.window.Closed ~= closed0)
+  api.Panel.buttons.Menu.Activated:Fire()
+  E["On-screen buttons"]:Set(false)
+
+  -- our own character respawns: it keeps driving the new one
+  local oldChar = MyChar
+  MyChar, MyRoot, MyHum = NewCharacter("Me", Vector3.new(0, 3, 0))
+  Live:Add(MyChar)
+  oldChar.Parent = nil
+  LocalPlayer.Character = MyChar
+  LocalPlayer.CharacterAdded:Fire(MyChar)
+  RunFrames(60, world)
+  check("keeps driving after a respawn", MyHum.LastMove ~= nil and #MyHum.MoveLog > 0)
+  check("old body not treated as an enemy", api.State.targetModel ~= oldChar)
+
+  check("no runtime errors on any path", api.State.errors == errs, api.State.lastError)
+end
 
 -- fight mode off through its keybind: no more M1s
 E["Fight mode key"].Callback("K")

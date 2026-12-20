@@ -10,16 +10,40 @@
     awakening), detects nearby players/NPCs, and has a FIGHT MODE that locks
     onto a target and fights it. Everything is switchable from a WindUI panel.
 
+  HOW TO RUN IT
+    Paste the WHOLE file into your executor (Delta, etc.) and execute it, in
+    The Strongest Battlegrounds. The last line of the file is a comment that
+    starts with "-- END OF UndyingHeroAI.lua": if your copy doesn't end with
+    it, the copy was cut off and nothing will run.
+    Or use the one-line loader from the README.
+
+  WHAT YOU SEE WHEN IT STARTS
+    * A small box at the top says what it is doing ("starting...", "downloading
+      the WindUI menu", ...) and disappears when it is ready.
+    * A small button panel on the left: AI, FIGHT MODE, FRIEND MY TARGET,
+      TARGET and MENU (opens the WindUI window). It is there on phones and PCs,
+      so there is always something on screen. Drag it by its title, fold it
+      with "-", hide it from the Main tab.
+    * The WindUI window (RightShift on PC, MENU button on phones). WindUI is
+      downloaded from two places in turn; if both fail, the panel grows extra
+      buttons (cam lock, pick player, add / remove friend) and is the menu.
+      To skip WindUI completely, run  getgenv().UndyingHeroAI_NoWindUI = true
+      before the script.
+    * If something breaks while starting, a red box says which step failed and
+      why, with a "Copy error" button. Once it is running, Debug tab ->
+      "Copy diagnostics" copies a report of what worked and what didn't.
+
   FILE LAYOUT
     SECTION 1  BRAIN    pure Lua, no Roblox APIs. Decides what to do.
                         (The web test arena extracts this section between the
                         @@BRAIN markers and runs it unchanged, so the arena
                         tests exactly the code that runs in-game.)
-    SECTION 2  RUNTIME  Roblox side: WindUI, perception, camera, movement,
+    SECTION 2  RUNTIME  Roblox side: menus, perception, camera, movement,
                         key presses. Turns the brain's "intent" into input.
+                        Runs inside a protected main() with the error box.
 
-  HOTKEYS (defaults, rebindable in the UI)
-    RightShift  show / hide the WindUI window
+  HOTKEYS (defaults, rebindable in the UI; keyboard only)
+    RightShift  show / hide the WindUI window (the panel when WindUI is off)
     P           AI on / off
     K           fight mode on / off
     L           mark whoever the AI is locked onto as a friend
@@ -85,6 +109,18 @@ local function unit(x, z)
 end
 
 local function lerp(a, b, t) return a + (b - a) * t end
+
+-- true for an ordinary number (not nil, NaN or +-infinity)
+local function fin(x) return type(x) == "number" and x == x and x > -HUGE and x < HUGE end
+
+-- Attack kinds the brain knows. Anything else (a typo in AnimDB, "projectile",
+-- "bullet", ...) is mapped onto one of these so no branch meets a kind it can't handle.
+local KIND_ALIASES = { projectile = "ranged", bullet = "ranged", shot = "ranged", laser = "beam" }
+local function normKind(k)
+  k = KIND_ALIASES[k] or k
+  if k == "melee" or k == "ranged" or k == "beam" or k == "grab" or k == "ult" then return k end
+  return "melee"
+end
 
 -- Standard normal CDF (Abramowitz & Stegun 7.1.26, |error| < 1.5e-7).
 local function phi(x)
@@ -214,6 +250,7 @@ function Brain.new(cfg)
   end
   self.kit = Brain.KITS[self.cfg.kit] or Brain.KITS.UndyingHero
   self.rand = makeRng(self.cfg.seed)
+  self:_fixCfg()
   self:reset()
   return self
 end
@@ -262,11 +299,24 @@ function Brain:forget()
   self.episode = nil
 end
 
+-- Settings the brain divides by: never let them reach 0 (or NaN).
+local CFG_MIN = { dashDecay = 0.05, estDps = 0.5, episodeLength = 0.5 }
+function Brain:_fixCfg()
+  local c = self.cfg
+  for k, lo in pairs(CFG_MIN) do
+    local v = tonumber(c[k])
+    if not fin(v) then v = Brain.DEFAULTS[k] end
+    if v < lo then v = lo end
+    c[k] = v
+  end
+end
+
 function Brain:configure(t)
   if type(t) ~= "table" then return end
   for k, v in pairs(t) do self.cfg[k] = v end
   if t.kit then self.kit = Brain.KITS[t.kit] or self.kit end
   if t.seed then self.rand = makeRng(t.seed) end
+  self:_fixCfg()
 end
 
 function Brain:lock(id) self.lockedId = id end
@@ -487,7 +537,7 @@ function Brain:_fasterSwing(foes, now, lat)
   for i = 1, #foes do
     local o = foes[i]
     if o.attacking and not o.ragdolled and not o.stunned and o._facing > 0.25 then
-      local kind = o.attackKind or "melee"
+      local kind = normKind(o.attackKind)
       if (kind == "melee" or kind == "ult") and o._d <= (o.attackRange or self.cfg.assumedEnemyReach) + 1.5 then
         local seen = now - (o._m.actT or now)
         local theirs = self.cfg.enemyWindup - seen - lat * 0.5
@@ -592,7 +642,15 @@ function Brain:_perceive(snap, me, now)
   local mx, mz = me.pos.x, me.pos.z
   for i = 1, #list do
     local o = list[i]
-    if o and o.pos and o.id ~= nil then
+    if o and o.pos and o.id ~= nil and fin(o.pos.x) and fin(o.pos.z) then
+      -- odd numbers from the game (NaN / infinite health, a broken velocity)
+      -- would poison every score they touch: replace them with sane values
+      if type(o.pos.y) ~= "number" or not fin(o.pos.y) then o.pos.y = me.pos.y or 0 end
+      if o.hp ~= nil and not fin(o.hp) then o.hp = 100 end
+      if o.maxHp ~= nil and not fin(o.maxHp) then o.maxHp = 100 end
+      if o.vel and not (fin(o.vel.x) and fin(o.vel.z)) then o.vel = nil end
+      if o.look and not (fin(o.look.x) and fin(o.look.z)) then o.look = nil end
+      if o.attackRange ~= nil and not fin(o.attackRange) then o.attackRange = nil end
       if o.friendly then
         -- marked as a friend: never a target, never a threat, never in the way of a hit
         if not o.dead then friends[#friends + 1] = o end
@@ -615,9 +673,12 @@ function Brain:_perceive(snap, me, now)
   end
   table.sort(foes, function(a, b) return a._d < b._d end)
   self.friends = friends
-  -- forget enemies not seen for a minute
+  -- forget enemies not seen for a minute, and old deaths
   for id, m in pairs(self.mem) do
     if now - m.lastSeen > 60 then self.mem[id] = nil end
+  end
+  for id, t in pairs(self.dead) do
+    if now - t > 60 then self.dead[id] = nil end
   end
   return foes
 end
@@ -663,8 +724,8 @@ function Brain:_threat(foes, projectiles, me, now)
   for i = 1, #foes do
     local o = foes[i]
     if o.attacking and not o.ragdolled and not o.stunned then
-      local reach = o.attackRange or cfg.assumedEnemyReach
-      local kind = o.attackKind or "melee"
+      local reach = tonumber(o.attackRange) or cfg.assumedEnemyReach
+      local kind = normKind(o.attackKind)
       local ranged = (kind == "ranged" or kind == "beam")
       local inZone
       if ranged then
@@ -782,23 +843,36 @@ function Brain:_chooseTactic(o)
   return key, bestI
 end
 
+-- Scores the running tactic episode and feeds the result to the bandit.
+-- died = we were killed during it: the worst result, whatever we dealt.
+function Brain:_closeEpisode(myHpNow, died)
+  local ep = self.episode
+  if not ep then return nil end
+  self.episode = nil
+  local themLost = ep.hp0 - ep.lastHp
+  local meLost = ep.myHp0 - (myHpNow or ep.myHp0)
+  if died and meLost < ep.myHp0 then meLost = ep.myHp0 end
+  local r = (themLost - meLost * 1.2) / 25
+  local diedAt = self.dead[ep.id]
+  if (diedAt and diedAt >= ep.t0) or ep.lastHp <= 0.5 then r = r + 0.5 end
+  if died then r = r - 0.5 end
+  if not fin(r) then r = 0 end
+  r = clamp(r, -1, 1)
+  local b = self.bandit[ep.key]
+  if b and b[ep.i] then
+    local s = b[ep.i]
+    s.n = s.n + 1
+    s.r = s.r + r
+    b.N = b.N + 1
+  end
+  self:_log("tactic", ep.key .. ":" .. Brain.TACTICS[ep.i].name .. string.format(" r=%.2f", r))
+  return r
+end
+
 function Brain:_episode(tgt, me, now)
   local ep = self.episode
   if ep and ((not tgt) or tgt.id ~= ep.id or now - ep.t0 > self.cfg.episodeLength) then
-    local themLost = ep.hp0 - ep.lastHp
-    local meLost = ep.myHp0 - (me.hp or ep.myHp0)
-    local r = (themLost - meLost * 1.2) / 25
-    if self.dead[ep.id] or ep.lastHp <= 0.5 then r = r + 0.5 end
-    r = clamp(r, -1, 1)
-    local b = self.bandit[ep.key]
-    if b then
-      local s = b[ep.i]
-      s.n = s.n + 1
-      s.r = s.r + r
-      b.N = b.N + 1
-    end
-    self:_log("tactic", ep.key .. ":" .. Brain.TACTICS[ep.i].name .. string.format(" r=%.2f", r))
-    self.episode = nil
+    self:_closeEpisode(me.hp, false)
     ep = nil
   end
   if not ep and tgt then
@@ -1119,13 +1193,14 @@ function Brain:_defend(it, me, foes, threat, free, now, lat)
   -- projectiles / beams: get out of the lane
   if threat.kind == "projectile" or threat.kind == "ranged" then
     if cfg.autoDash and free and self:_isReady("side", me) then
-      local wx, wz
-      if threat.kind == "projectile" then
+      local wx, wz = 0, 0
+      local src = threat.src
+      if threat.kind == "projectile" and threat.ox and threat.oz then
         wx, wz = unit(threat.ox, threat.oz)
-        if wx == 0 and wz == 0 then wx, wz = -fz * self.strafeSign, fx * self.strafeSign end
-      else
-        wx, wz = -threat.src._uz * self.strafeSign, threat.src._ux * self.strafeSign
+      elseif src and src._ux and src._uz then
+        wx, wz = -src._uz * self.strafeSign, src._ux * self.strafeSign
       end
+      if wx == 0 and wz == 0 then wx, wz = -fz * self.strafeSign, fx * self.strafeSign end
       local d = relDir(fx, fz, wx, wz)
       if d == "front" or d == "back" then
         if self.strafeSign > 0 then d = "right" else d = "left" end
@@ -1538,7 +1613,7 @@ function Brain:_navigate(it, me, tgt, foes, desired, projectiles, now)
       end
       for j = 1, #plist do
         local p = plist[j]
-        if p.pos and p.vel then
+        if p and p.pos and p.vel then
           -- distance from candidate point to the projectile's next 0.8s of path
           local ax, az = p.pos.x, p.pos.z
           local bx, bz = ax + p.vel.x * 0.8, az + p.vel.z * 0.8
@@ -1616,16 +1691,26 @@ function Brain:update(snap, dt)
   if not cfg.enabled then
     self.route = nil
     self.blocking = false
+    self.episode = nil          -- a paused fight teaches the bandit nothing
     self:_setState(it, "OFF", "AI disabled")
     return it
   end
-  if not me or me.dead or not me.pos then
+  local badPos = me and me.pos and not (fin(me.pos.x) and fin(me.pos.z))
+  if not me or me.dead or not me.pos or badPos then
+    if me and me.dead then self:_closeEpisode(0, true) else self.episode = nil end
     self.route = nil
     self.blocking = false
     self.combo = 0
-    self:_setState(it, "DEAD", "waiting to respawn")
+    if badPos and not me.dead then
+      self:_setState(it, "IDLE", "waiting for a valid position")
+    else
+      self:_setState(it, "DEAD", "waiting to respawn")
+    end
     return it
   end
+  if me.hp ~= nil and not fin(me.hp) then me.hp = 100 end
+  if me.maxHp ~= nil and not fin(me.maxHp) then me.maxHp = 100 end
+  if type(me.pos.y) ~= "number" or not fin(me.pos.y) then me.pos.y = 0 end
 
   local lat = self:_latency(snap)
   self.lat = lat
@@ -3155,8 +3240,8 @@ local function main()
         if type(v) == "table" then v = v[1] or v.Title end
         setTargetMode(v)
       end })
-    Main:Toggle({ Title = "On-screen buttons", Desc = "Big tappable AI / Fight / Friend buttons (always on for phones)",
-      Value = IS_TOUCH, Callback = function(v) if Panel then Panel.setVisible(v and true or false) end end })
+    Main:Toggle({ Title = "On-screen buttons", Desc = "The small AI / Fight / Friend / Menu panel on the left of the screen",
+      Value = true, Callback = function(v) if Panel then Panel.setVisible(v and true or false) end end })
     Main:Button({ Title = "Panic: stop everything", Desc = "Releases every key and turns the AI off",
       Callback = function() setEnabled(false) end })
 
@@ -3507,7 +3592,9 @@ local function main()
   local okPanel, panelOrErr = pcall(buildPanel, fullPanel)
   if okPanel then
     Panel = panelOrErr
-    Panel.setVisible(IS_TOUCH or fullPanel)
+    -- shown on every device, so there is always something on screen even if
+    -- the WindUI window fails to draw (it can be hidden from the Main tab)
+    Panel.setVisible(true)
   else
     warn("[UndyingHeroAI] on-screen buttons failed: " .. tostring(panelOrErr))
   end
@@ -3633,7 +3720,7 @@ local function main()
   bootDone()
   bootStage("ready")
   if Window then
-    notify("Undying Hero AI", "Loaded v" .. Brain.VERSION .. (IS_TOUCH and "  |  tap the menu button" or "  |  RightShift = menu"))
+    notify("Undying Hero AI", "Loaded v" .. Brain.VERSION .. "  |  buttons on the left" .. (IS_TOUCH and "" or ", RightShift = menu"))
   else
     notify("Undying Hero AI", "Menu couldn't load, so the on-screen buttons are the menu. (" .. tostring(State.windUIError) .. ")")
   end
@@ -3651,3 +3738,5 @@ if not mainOk then
   bootBox("Undying Hero AI could not start.\nStep: " .. tostring(Boot.stage) .. "\nError: " .. tostring(mainErr)
     .. "\n\nTap Copy error and send it to whoever gave you the script.", true)
 end
+
+-- END OF UndyingHeroAI.lua  (if your copy doesn't end with this line, it was cut off: copy it again)

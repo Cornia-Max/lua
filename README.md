@@ -14,12 +14,14 @@ Join a TSB server, pick Undying Hero, then run this in your executor (Delta incl
 loadstring(game:HttpGet("https://raw.githubusercontent.com/Cornia-Max/lua/refs/heads/claude/peaceful-heisenberg-0856ys/UndyingHeroAI.lua"))()
 ```
 
-Or paste the whole of `UndyingHeroAI.lua` into the executor. The one-line version is easier on a phone, where pasting a 3,600-line file can get cut off.
+The one-line loader only works while this GitHub repository is public. If it gives an error such as `attempt to call a nil value`, the download failed: paste the file instead.
+
+Or paste the whole of `UndyingHeroAI.lua` into the executor. The one-line version is easier on a phone, where pasting a 3,700-line file can get cut off. The file's last line is a comment that starts with `-- END OF UndyingHeroAI.lua`. If your pasted copy doesn't end with that line, it was cut off and won't run.
 
 While it starts, a small box at the top of the screen shows each step. Then:
 
-- **PC:** the WindUI window opens. `RightShift` shows or hides it.
-- **Phone or tablet:** a panel of big buttons appears on the left: **AI**, **FIGHT MODE**, **FRIEND MY TARGET**, **TARGET** and **MENU**. Drag it by its title, and press `-` to fold it to one line. On PC you can turn it on in **Main → On-screen buttons**.
+- **On every device,** a small panel of buttons appears on the left: **AI**, **FIGHT MODE**, **FRIEND MY TARGET**, **TARGET** and **OPEN / CLOSE MENU**. Drag it by its title, and press `-` to fold it to one line. You can hide it in **Main → On-screen buttons**.
+- **PC:** the WindUI window also opens. `RightShift` shows or hides it. On a phone, use the panel's menu button.
 - **If WindUI can't be downloaded** (it tries two sources), the button panel becomes the whole menu. It adds camera lock, a player picker, and add or remove friend.
 - **If anything fails during start-up,** a red box says which step failed and why. Press **Copy error** and send the text to whoever is helping you. Once it's running, **Debug → Copy diagnostics** gives the same kind of report.
 
@@ -30,7 +32,7 @@ To skip WindUI completely and use only the button panel, run `getgenv().UndyingH
 - **Controls the character.** Camera, movement, dash (Q), block (F), M1, moves 1 to 4 and Awakening (G). It presses keys through `VirtualInputManager`, the same way a player does.
 - **Detects nearby players and NPCs.** It reads their position, velocity, HP, animations and block/ragdoll state.
 - **Has a fight mode.** It locks the camera onto a target and fights it. With fight mode off, it only defends.
-- **WindUI window** with an on/off switch. `RightShift` shows or hides the window, `P` switches the AI on or off, and `K` switches fight mode. All three keys can be rebound. Phones get on-screen buttons instead of keys.
+- **WindUI window** with an on/off switch. `RightShift` shows or hides the window, `P` switches the AI on or off, and `K` switches fight mode. All three keys can be rebound. A small on-screen button panel does the same with taps, for phones.
 - **Friends list.** Players you mark as friends are never targeted, never locked onto, and never hit by accident (see below).
 
 ## Friends
@@ -147,18 +149,23 @@ npm test
 This runs:
 
 - the brain spec in Luau
-- a Roblox runtime smoke test against mocks
+- three Roblox runs against mocks:
+  - a normal start on PC
+  - a phone where WindUI can't be downloaded and the game's own controls fight the AI's movement
+  - a start-up that breaks halfway, to check the error box and the clean-up
 - the headless gauntlet
 
 Latest results, at 90 ms simulated ping:
 
 | Check | Result |
 |---|---|
-| Brain spec (Luau) | 84 passed, 0 failed |
-| Roblox runtime smoke test | 41 passed, 0 failed |
+| Brain spec (Luau) | 108 passed, 0 failed |
+| Roblox run: normal start on PC | 83 passed, 0 failed |
+| Roblox run: phone, no WindUI, controls fighting back | 43 passed, 0 failed |
+| Roblox run: start-up breaks halfway | 13 passed, 0 failed |
 | Normal gauntlet, 12 seeds (the test requires all wins) | 12 of 12 won; 32 of 32 in longer runs |
 | Hard gauntlet (full-strength bots plus a 3-bot boss squad) | about 20 of 32 won |
-| Brain cost | about 0.4 ms per update in Fengari |
+| Brain cost | about 0.5 ms per update in Fengari |
 | Prediction A/B at 150 ms ping, 16 seeds | Bullets hit 78% with prediction on vs 76% off; skills 50.5% vs 47.6% |
 
 The prediction gain is real but small, because the arena's bots move predictably. The arena is a test bed and not the real game: TSB's hitboxes, animation ids and timings differ, so tune the AnimDB and the cooldowns in `Brain.KITS` against the real game.

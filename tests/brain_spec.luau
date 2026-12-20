@@ -303,5 +303,123 @@ do
   check("fights the enemy once the friend is gone", acts > 0, acts)
 end
 
+-- 20. robustness: kinds, deaths, broken numbers (bugs found in review)
+do
+  -- an AnimDB entry written as kind = "projectile" (or any unknown word)
+  local b = Brain.new({ seed = 31, reactionTime = 0, reactChance = 1 })
+  local ok, err = true, nil
+  for i = 0, 20 do
+    local s = snap(i * 0.05, me(), { foe(1, 0, -6, { attacking = true, attackKind = "projectile", attackRange = 30 }) })
+    local good, res = pcall(b.update, b, s, 0.05)
+    if not good then ok, err = false, res; break end
+  end
+  check("an attack kind of 'projectile' doesn't crash", ok, err)
+  local b2 = Brain.new({ seed = 32, reactionTime = 0, reactChance = 1 })
+  local ok2, err2 = true, nil
+  for i, k in ipairs({ "bullet", "laser", "weird", 42 }) do
+    local good, res = pcall(b2.update, b2, snap(i * 0.05, me(), { foe(1, 0, -5, { attacking = true, attackKind = k }) }), 0.05)
+    if not good then ok2, err2 = false, res end
+  end
+  check("unknown attack kinds don't crash", ok2, err2)
+  -- a projectile threat without its offset still gets a dodge direction
+  local b3 = Brain.new({ seed = 33, reactionTime = 0 })
+  local o = foe(1, 0, -6)
+  b3:update(snap(0, me(), { o }), 0.05)
+  local it3 = { move = { x = 0, z = 0 } }
+  local good3, res3 = pcall(b3._defend, b3, it3, me(), { o }, { kind = "projectile", src = o }, true, 0.1, 0)
+  check("a projectile threat with no offset doesn't crash", good3, res3)
+end
+
+do
+  -- dying in a fight is a loss for the tactic, not a win
+  local b = Brain.new({ seed = 34, reactionTime = 0 })
+  for i = 0, 10 do b:update(snap(i * 0.05, me({ hp = 100 - i * 5 }), { foe(1, 0, -4) }), 0.05) end
+  local ep = b.episode
+  check("a tactic episode is running", ep ~= nil)
+  if ep then
+    local key, idx = ep.key, ep.i
+    local d = me({ hp = 0 })
+    d.dead = true
+    b:update(snap(0.6, d, { foe(1, 0, -4) }), 0.05)
+    local s = b.bandit[key] and b.bandit[key][idx]
+    check("dying closes the episode", b.episode == nil and s ~= nil and s.n == 1, s and s.n)
+    check("dying scores as a loss", s ~= nil and s.r < 0, s and s.r)
+    -- after the respawn the old episode must not be scored again
+    b:update(snap(5, me({ hp = 100 }), { foe(1, 0, -4) }), 0.05)
+    check("the respawn doesn't score it again", s ~= nil and s.n == 1, s and s.n)
+  end
+
+  -- a kill during the episode scores well; a death from earlier doesn't count
+  local b2 = Brain.new({ seed = 35, reactionTime = 0 })
+  for i = 0, 10 do b2:update(snap(i * 0.05, me(), { foe(1, 0, -4, { hp = 100 - i * 9 }) }), 0.05) end
+  local ep2 = b2.episode
+  if ep2 then
+    local key2, idx2 = ep2.key, ep2.i
+    b2:update(snap(0.6, me(), { foe(1, 0, -4, { hp = 0, dead = true }) }), 0.05)
+    local s2 = b2.bandit[key2][idx2]
+    check("a kill during the episode scores well", s2.n == 1 and s2.r > 0.5, s2.r)
+  else
+    check("a kill during the episode scores well", false, "no episode")
+  end
+  local b3 = Brain.new({ seed = 36, reactionTime = 0 })
+  b3:update(snap(0, me(), { foe(1, 0, -4, { dead = true }) }), 0.05)
+  for i = 1, 10 do b3:update(snap(1 + i * 0.05, me(), { foe(1, 0, -4) }), 0.05) end
+  local ep3 = b3.episode
+  if ep3 then
+    local key3, idx3 = ep3.key, ep3.i
+    b3:update(snap(2, me(), {}), 0.05)
+    local s3 = b3.bandit[key3][idx3]
+    check("an older death doesn't count as a kill", s3.n == 1 and math.abs(s3.r) < 0.01, s3.r)
+  else
+    check("an older death doesn't count as a kill", false, "no episode")
+  end
+  -- deaths are forgotten after a minute
+  b3:update(snap(70, me(), {}), 0.05)
+  check("old deaths are forgotten", b3.dead[1] == nil)
+end
+
+do
+  -- infinite / NaN numbers from the game
+  local b = Brain.new({ seed = 37, expBandit = false })
+  local it = b:update(snap(0, me(), { foe(1, 0, -10, { hp = math.huge, maxHp = math.huge }) }), 0.05)
+  check("a target with infinite health is still picked", it.targetId == 1, it.targetId)
+  local b2 = Brain.new({ seed = 38, expBandit = false })
+  local it2 = b2:update(snap(0, me(), { foe(1, 0, -10, { hp = 0 / 0 }) }), 0.05)
+  check("a target with NaN health is still picked", it2.targetId == 1, it2.targetId)
+  local b3 = Brain.new({ seed = 39 })
+  local good, it3 = pcall(b3.update, b3, snap(0, me({ pos = v(0 / 0, 3, 0) }), { foe(1, 0, -10) }), 0.05)
+  check("a broken own position doesn't crash", good, it3)
+  check("and it stands still", good and it3.move.x == 0 and it3.move.z == 0)
+  local good4, it4 = pcall(b3.update, b3, snap(0.1, me({ hp = math.huge }),
+    { foe(1, 0, -10, { vel = v(0 / 0, 0, 0), look = { x = 0 / 0, z = 1 }, attackRange = 0 / 0 }) }), 0.05)
+  check("broken velocity / facing numbers don't crash", good4, it4)
+  check("and the foe is still targeted", good4 and it4.targetId == 1, good4 and it4.targetId)
+  check("the aim is a real number", good4 and it4.lookAt ~= nil and it4.lookAt.x == it4.lookAt.x
+    and it4.lookAt.z == it4.lookAt.z, good4 and it4.lookAt and it4.lookAt.x)
+  local good5, it5 = pcall(b3.update, b3, snap(0.2, me(), { foe(2, 0, -6) },
+    { projectiles = { false, { pos = v(0, 3, -30), vel = v(0, 0, 60), radius = 1, id = "p" }, {} } }), 0.05)
+  check("odd entries in the projectile list are skipped", good5, it5)
+  local good6, it6 = pcall(b3.update, b3, snap(0.3, me(), { { id = 9, pos = v(0 / 0, 3, 1) } }), 0.05)
+  check("a player at a NaN position is ignored", good6 and it6.targetId == nil, good6 and it6.targetId or it6)
+end
+
+do
+  -- settings the brain divides by can't be set to 0
+  local b = Brain.new({ seed = 40, estDps = 0, dashDecay = 0 })
+  check("estDps can't be 0", b.cfg.estDps >= 0.5, b.cfg.estDps)
+  check("dashDecay can't be 0", b.cfg.dashDecay >= 0.05, b.cfg.dashDecay)
+  b:configure({ estDps = 0 / 0 })
+  check("a NaN setting falls back to the default", b.cfg.estDps == Brain.DEFAULTS.estDps, b.cfg.estDps)
+  local it = b:update(snap(0, me(), { foe(1, 0, -10) }), 0.05)
+  check("still picks a target after odd settings", it.targetId == 1, it.targetId)
+  -- turning the AI off drops the running episode without scoring it
+  local b2 = Brain.new({ seed = 41 })
+  for i = 0, 5 do b2:update(snap(i * 0.05, me(), { foe(1, 0, -4) }), 0.05) end
+  local key = b2.episode and b2.episode.key
+  b2:configure({ enabled = false })
+  b2:update(snap(0.5, me(), { foe(1, 0, -4) }), 0.05)
+  check("turning it off drops the episode", b2.episode == nil and (key == nil or (b2.bandit[key].N or 0) == 0))
+end
+
 print(string.format("brain spec: %d passed, %d failed", passed, failed))
 if failed > 0 then error("brain spec failed") end
