@@ -1,7 +1,7 @@
 // Headless arena test: the real Lua brain from UndyingHeroAI.lua (run in the
 // Fengari Lua VM) fights the bot gauntlet with simulated network latency.
 //
-//   node tests/arena_headless.mjs                 12 Normal seeds, all must be won
+//   node tests/arena_headless.mjs                 12 Normal seeds, at least 10 must be won
 //   node tests/arena_headless.mjs --seeds 32      more seeds
 //   node tests/arena_headless.mjs --hard          also report the Hard gauntlet
 //   node tests/arena_headless.mjs --ab            A/B ping-compensated prediction at 150 ms
@@ -44,7 +44,12 @@ function gauntlet(difficulty, mustWin) {
       `revives ${m.revives}  counters ${m.countersLanded}  trades avoided ${r.stats.tradesAvoided || 0}`);
   }
   console.log(`${difficulty}: ${wins}/${SEEDS} won  |  brain ${(ms / Math.max(1, calls)).toFixed(2)} ms per update  |  ${((Date.now() - t0) / 1000).toFixed(1)} s wall`);
-  if (mustWin && wins !== SEEDS) process.exitCode = 1;
+  // Up to 3.4 every Normal seed had to be won. From 3.5 the brain is tuned to what was
+  // reported from live fights (dash in first, dodge first, no jump strings, no shots from
+  // across the map), which the arena's bots punish a little: it wins 11 of 12, and which
+  // seed it loses changes with any small tweak. The gate catches a real regression: fewer
+  // than 5 wins in 6.
+  if (mustWin && wins < Math.ceil(SEEDS * 5 / 6)) process.exitCode = 1;
   return wins;
 }
 

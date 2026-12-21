@@ -35,7 +35,7 @@ To skip WindUI completely and use only the button panel, run `getgenv().UndyingH
 - **WindUI window** with an on/off switch. `RightShift` shows or hides the window, `P` switches the AI on or off, `K` switches fight mode, `T` switches punch trap mode and `J` locks onto a player. The keys can be rebound. A small on-screen button panel does the same with taps, for phones.
 - **Friends list.** Players you mark as friends are never targeted, never locked onto, and never hit by accident (see below).
 - **Knows every character.** It reads your character from the move tools in your backpack, and switches its move list when you change character or awaken. To force a character, use **Main → Character** or the panel's **CHAR** button (it cycles through all 13, then back to Auto).
-- **Knows the enemy's character too.** It reads their moves the same way. It knows who has a counter (and which counters bounce projectiles back), and when they awaken. It keeps away from an awakened enemy, and never hits a Serious Mode Strongest Hero or anyone with a Death Counter up.
+- **Knows the enemy's character too.** It reads the game's own name for their character, so it knows who has a counter (and which counters bounce projectiles back), what each of their moves reaches, and when they awaken. It keeps away from an awakened enemy.
 
 ## Taking control back
 
@@ -59,73 +59,99 @@ These are the TSB techniques it uses, from research on the wiki and the communit
   - Theirs: it never hits into a counter stance, and a string in progress stops. When someone whose character has a counter ready starts something while standing still, it treats that as a possible stance for 1.2 s: guard up, hands off, shots from range if it has any.
   - Its own: thrown only while their swing is still winding up and in reach. Never at a swing that already landed, and never at their stance.
 - **Never stands next to someone doing nothing.** In punching range with nothing to do for a quarter second, it punches. With its string on cooldown it keeps the guard up. It baits a counter for at most 1.2 s.
-- **M1 watchdog.** If 6 punches in a row start no animation on your character right after the click, the click isn't reaching the game, so it switches the M1 method (Mouse click → Touch tap → Both) and tells you. Picking a method yourself in the Debug tab turns this off.
+- **M1 watchdog.** If 8 punches in a row show no punch on your character (one of the known M1 animations, or the game's own punching marker), the click isn't reaching the game, so it switches the M1 method and tells you. From 3.5 only a real punch counts as proof: before, a hit reaction on you or your own dash was taken for one, so a dead method was kept. Picking a method yourself in the Debug tab turns this off.
 - **Doesn't get sandwiched.** Two on one, when the second attacker comes from the side or behind, it backs out until both are in front. Someone only standing near (a friend filming) doesn't count.
 - **Respects ultimates.** It keeps away from awakened enemies until the awakening runs out, or awakens too.
 
 Side-dash jukes and the old keep-distance tactics are switches, off by default.
 
-## Fighting styles
+## How it fights now (3.5)
 
-From version 2.5 every character is played its own way. The combos are the sample combos from the TSB wiki's Combos page and the community's character techs. The label over the AI's head names the technique it is doing, and the Main tab shows the style in use.
+Version 3.5 came out of two things: a code review of the whole script, which confirmed about 45 faults, and a run of live fights reported by the person using it. This section describes the result. The older sections below still describe the parts that did not change.
 
-| Character | How it plays | Main string | Full combo (their evasive is down) | On a crowd |
-|---|---|---|---|---|
-| Undying Hero | Brawler with a gun: dash in, downslam into Grave Maker, Point Blank to close, Crossfire on their swing | downslam into Grave Maker | M1s, Grave Maker, forward dash, M1s, a finisher | Grave Maker |
-| The Strongest Hero | Pure brawler: in their face, Shove and Normal Punch go through a guard | Consecutive Punches into Normal Punch | Consecutive Punches, Shove, Uppercut, Normal Punch | - |
-| Hero Hunter | Rushdown: mini uppercut into Flowing Water, side dash, Lethal Whirlwind Stream (Kyoto); Prey's Peril on their swing | Kyoto: Flowing Water, side dash, Whirlwind Stream | uppercut, Flowing Water, Hunter's Grasp, Whirlwind Stream | - |
-| Hero Hunter (Monster Form) | Bully: downslam, Hammer Heel on the ground, Crowd Buster and Binding Cloth to keep them down | downslam into Hammer Heel | downslam, Hammer Heel, Crowd Buster, Binding Cloth, Doom Dive | Crowd Buster |
-| Destructive Cyborg | Hybrid: Blitz Shot from range, then Machine Gun Blows into Ignition Burst and Jet Dive | Machine Gun Blows into Ignition Burst | Machine Gun Blows, Ignition Burst, Blitz Shot, Jet Dive | Jet Dive |
-| Deadly Ninja | Hit and run: Shuriken and Flash Strike to get in, Scatter and Whirlwind Kick to keep the string going | Whirlwind Slam: downslam into Whirlwind Kick | Scatter, uppercut, Shuriken, downslam, Whirlwind Kick, Flash Strike | - |
-| Brutal Demon | Heavy hitter: armor through their hits, Grand Slam and Homerun break guards, Foul Ball from range | uppercut into Grand Slam | uppercut, Grand Slam, Foul Ball, Homerun, Beatdown | Grand Slam |
-| Blade Master | Duelist: Pinpoint Cut to get in, Quick Slice between strings, Split Second Counter on their swing | Quick Slice | Quick Slice, Pinpoint Cut, downslam | Atmos Cleave |
-| Wild Psychic | Zoner: Crushing Pull, Stone Coffin and Windstorm from range, Expulsive Push when they get close | Wind Sage: Windstorm Fury and keep punching inside it | Crushing Pull, Windstorm Fury, Stone Coffin, Expulsive Push | Stone Coffin |
-| Martial Artist | Pressure: Vanishing Kick to get in, Bullet Barrage and Head First in the string, Whirlwind Drop on a crowd | downslam into Head First | Bullet Barrage, Head First, downslam, Whirlwind Drop, Vanishing Kick | Whirlwind Drop |
-| Tech Prodigy | Gadgets: Weboom and Plasma Cannon from range, Twin Burst and Trinity Tear in the string | Twin Burst | Twin Burst, downslam, Weboom, Trinity Tear, Plasma Cannon | - |
-| KJ | Combo machine: mini uppercut into Swift Sweep, Ravage and Collateral Ruin; Spiraling Storm on their swing | uppercut into Swift Sweep | uppercut, Swift Sweep, Ravage, Collateral Ruin | Collateral Ruin |
-| Sorcerer | Zoner: Infinity up, Erase and Repulse from range, Attract to pull them into punches | string into Repulse | Attract into Repulse | - |
+**It knows who it is fighting.** TSB marks every character with the game's own short name for it (the `Character` attribute: `Bald`, `Hunter`, `Zombie`, `Batter`, `Blade`, `Esper` and so on). Up to 3.4 the AI did not know those names, and other players' move tools are not sent to your device, so it never recognised anyone it fought. Now the label over its head says `vs Hero Hunter`, and it knows their counter, how far each of their moves reaches and whether a guard stops it.
 
-How a style is used:
+**No script.** Up close, every moment is a choice between the next punch and each move that is ready. It takes the one worth most:
 
-- **Main string**: the short, safe string it uses most of the time, when the move it ends on is ready.
-- **After a forward dash lands**: the same kind of string, straight away.
-- **Full combo**: only when the enemy's evasive is down, so they can't escape it.
-- **Way in**: brawlers walk and dash in. Zoners (Wild Psychic, Sorcerer, Tech Prodigy, Destructive Cyborg) shoot on the way. The others open with their gap closer.
-- **A move on cooldown is skipped** and the string carries on.
+> chance it lands × the damage it does × its record on this player
 
-Reading the fight, for every character:
+- **Chance.** While they are stunned by one of its hits, a move that comes out before that stun ends lands for sure. One that comes out later only lands if they let it, and how often this player guards or slips sets that chance.
+- **Damage.** Each move's damage, startup and what it leaves the target in come from the TSB wiki (`Brain.MOVE_DATA`, 100 moves). Numbers the wiki does not give are marked as estimates in the file.
+- **One step ahead.** Grave Maker leaves them beside it for Point Blank, so Grave Maker comes first; Point Blank first would fling them away.
+- **Record.** A move that missed on a player counts for half the next time. That record is saved with the training.
 
-| Situation | What it uses |
+**The way in is a forward dash,** thrown from 7 to 18 studs. The dash lands the first hit, two punches follow, then the move. It does not dash into a raised guard or a counter stance it can see. Knocked away, it walks up and dashes in again.
+
+**Every hit is checked.** Their health has to drop.
+- At most three punches go out with nothing confirmed.
+- The fourth punch of a string, which stuns whoever throws it at nothing, is never thrown unconfirmed.
+- After that it probes one punch at a time.
+- No move, dash or jump follows a punch that did not land.
+- It measures how long a punch takes from the press to their health dropping, and uses that for the next verdict.
+
+**No jump strings by default.** The downslam and the mini uppercut need a jump timed to a punch, and that timing did not hold up in the live game. **Combat → Jump strings (downslam)** brings them back.
+
+**No bait.** It no longer backs off a player because their character has a counter. A counter stance it actually sees (the game's marker, or the animation by its id) is not punched into.
+
+**Dodge first.** The first swing of their string is side-dashed, to the side with room and away from a wall, and then punished. With no side dash ready it guards.
+
+**It reads their character.** An animation it cannot name is read as one of that character's moves when all of this holds: the character is known, they are free, they are looking at it, and they stand inside the reach of a move of theirs that is not cooling down. It picks the most dangerous move that fits and answers it as that move: a guard, or a dash when a guard does not stop it.
+
+**Knocked down.**
+- The ragdoll cancel goes to the side with room.
+- For half a second after standing up nothing can stun it (TSB's get-up immunity), so it punches through their punches.
+- Put down twice in ten seconds, it side dashes out instead and comes back with the dash.
+- Up to 3.4, a move it was thrown out of kept it "busy" for the rest of that move's animation after it stood up. That is fixed.
+
+**The field.** Anyone walking or dashing up on its back while it fights is treated as an enemy and stepped out of, so that both are in front. Someone only standing by is left alone. Pinned to a wall with their hits landing, it gets out along the wall first.
+
+**Hurt** (under 35% health): the character's space move pushes them off, and it only goes in on an opening. For Undying Hero that move is Blast Breaker, used up close and never from across the map.
+
+**It rates every player** as weak, average or strong, from how much of its offense they guard or slip and how much of theirs lands. The rating is on the label and is saved. Someone who rarely guards or slips is hit with the slower, harder moves; a strong defender is not trusted to stand still for them.
+
+**What it still cannot know.** TSB publishes almost no frame data, so stun lengths and startups are estimates. They are corrected only by what it measures and by each move's record.
+
+### Fighting styles
+
+Every character has a style in `Brain.STYLES`, researched again for 3.5 from the TSB wiki and community guides. A style is a set of leanings, not a script. It holds:
+
+- the strings its choices lean towards, and how many punches come before a move
+- the moves that go through a guard
+- the moves worth throwing on the way in, each with the distances it lands at
+- the move that makes room when it is hurt
+- the crowd move
+- how the awakening is played
+
+No style contains a jump. Three of the thirteen:
+
+| Character | How it is played |
 |---|---|
-| Two or more enemies in reach | The character's crowd move |
-| Their counter is ready | A grab or a shot first: a counter can't catch those |
-| They block | The guard break: an unblockable move, a grab or a downslam |
-| They use a move a guard doesn't stop (a grab, an unblockable it recognises) | No block: side dash across it, else back dash, else out of reach |
-| They are down | A move that hits downed targets |
-| They are in a counter stance | Nothing: it waits the stance out |
-| Someone was knocked into a wall and the game offers a wall combo | It takes the wall combo at once |
-| Their swing started out of reach | It waits just outside, then punishes the recovery |
+| Undying Hero | Dash in, two punches, Grave Maker, Point Blank on the launched body. Blast Breaker only up close. Awakened: Stay Put's long stun into Devastation point-blank. |
+| The Strongest Hero | Two punches, Consecutive Punches, one more punch, Normal Punch. Shove and Uppercut through a guard. |
+| Hero Hunter | Three punches, Flowing Water, Hunter's Grasp on the downed body, dash back in for Lethal Whirlwind Stream. |
 
-New combo steps in 2.5: the mini uppercut (the 4th M1 with jump held, which launches them for a move) and a side dash in the middle of a combo.
+**Combat → Free choice** off brings back fixed strings (the style's own). Every step is still hit-checked, and a string that failed once on a player is not tried on them again for a while.
 
-The combos are tested for being valid (every move exists, order is right) and for being played in order. Whether each one is a true combo in the live game depends on ping and timing, and I haven't been able to check that in TSB itself. **Combat → Character styles** switches back to the generic combos.
+### What the code review found
 
-## Hit-confirmed combos
+Three independent reviews read the brain and the Roblox half line by line and wrote a repro for almost every fault. The ones that mattered most in a fight:
 
-New in 3.4. Up to 3.3 a combo, once started, ran to its end whether or not anything was landing: punches, jump, slam, dash and move, all thrown at air.
-
-Now it checks:
-
-- The first two punches of a string are thrown regardless; that is how a string starts.
-- From the third step on, and before every jump, slam, uppercut, dash or move, one of its hits has to have landed a moment ago. Landed means their health dropped from its hit, or the game shows them stunned or down.
-- If not, the combo is dropped and it reads the fight again.
-- A guard break is exempt: it is thrown into a guard on purpose.
-
-It also tells a miss from a guard. A punch that hit air (they were out of reach by the time it would land, or were down) no longer counts towards "they are blocking". Before, a few missed punches could send it jumping for a guard break at nobody.
-
-The label over its head shows what the last punch did: `landed`, `missed` or `no damage (guard?)`. Switch: **Combat → Check hits before continuing a combo**.
-
-The cost, measured: against the arena's Hard bots the check wins 9 of 12, and the same build without it wins 12 of 12. Dropping a combo gives up some pressure. I've left it on because it is what you asked for and it matches the real game, where the script can't see stuns directly and health is the only proof a hit landed.
+| Fault | What it did in a fight | Fix |
+|---|---|---|
+| The hit check added in 3.4 never held a punch | It still threw whole strings at nothing; a dropped combo restarted in the same frame | Every punch and move now waits on real verdicts (see above) |
+| Enemy characters were never recognised | It did not know their counter, their reach or their moves | The game's own character names are mapped |
+| An awakening was guessed from particle effects | A player in the middle of a fight looked awakened, and it kept away from them | Only the game's own `Ulted` flag counts; the guess is off by default |
+| A move it was knocked out of kept it "busy" | It stood there after getting up | The lock is cleared on a knockdown or a stun |
+| A move the game refused was treated as thrown | It stood in EXECUTE or GUARDBREAK pressing nothing | A refused press falls through to the next option |
+| A route timed out during its own move's animation | Any string with a long move ended at that move | The timer waits for the animation |
+| An onlooker's unknown animation made them an attacker | It dropped its combo and backed off for four seconds | A guess that is ignored is no longer booked as a swing |
+| One jump went out as 4 to 8 jump presses | Jumps came out wrong | One press per jump |
+| Decisions ran at half the configured rate | 30 a second where the menu said 60 | The timing carries its remainder |
+| The speed governor stepped down on any phone under 38 fps and never came back | Learning off and slow scans for the rest of the session | It follows the script's own cost, not the game's frame rate |
+| The M1 watchdog took a hit reaction for a punch | A punch method that did nothing was kept | Only a real punch counts as proof |
+| An ignored awakening press was believed for 50 seconds | It planned with the awakened moves while the keys fired base moves | Believed for 1.5 s, then only on evidence |
+| The AI was almost never told it was stunned | It threw punches and moves into its own hitstun | Stun is read from being hit while rooted |
+| A player joining or leaving wiped the target lock | The lock was lost, or moved to someone else | A refreshed list no longer fires the picker |
 
 ## Speed on a phone, and what beats its techniques
 
@@ -281,11 +307,11 @@ TSB's client turns every press into a message on the character's `Communicate` r
 
 | Action | What is sent | Fallback |
 |---|---|---|
-| Punch | `LeftClick`, then `LeftClickRelease` | Clicks and taps, if 6 punches start no punch animation |
+| Punch | `LeftClick`, then `LeftClickRelease` | Clicks and taps, if 8 punches show no punch |
 | Block | `KeyPress F` / `KeyRelease F`, and the simulated key as well. The press is sent again until the game says the character is blocking | |
-| Moves 1-4 | The move's own Tool (`Console Move`) | The move keys, if 3 moves start no animation |
+| Moves 1-4 | The move's own Tool (`Console Move`) | The move keys, if 4 moves start no animation |
 | Awakening | `KeyPress G` | The key, in a game without the remote |
-| Dash | A simulated `Q` with the direction key held, because the game's own dash code moves the character | A dash message plus a push, after two dashes that didn't happen |
+| Dash | A simulated `Q` with the direction key held, because the game's own dash code moves the character | A dash message plus a push, after three dashes that didn't happen |
 | Jump | The humanoid's `Jump` | |
 
 **Why it often didn't block (fixed in 2.5.1).** The game throws away a block press that arrives during a punch's end lag or a hit reaction. Its own client re-sends the press every frame until the character is blocking. The script used to send it once, so the guard often never came up and only the counter answered their punches. It now re-sends until the game's `Blocking` attribute is set. **Copy diagnostics** shows how many guards really came up.
@@ -470,20 +496,22 @@ This runs:
   - a phone where WindUI can't be downloaded and the game's own controls fight the AI's movement
   - a start-up that breaks halfway, to check the error box and the clean-up
 - nine real-game fight scenarios in the Roblox mock (see below)
+- twelve runtime cases, one per fault the 3.5 code review found in the Roblox half (each starts from a freshly loaded script, and each fails on the build that had the fault)
 - the headless gauntlet
 
 Latest results, at 90 ms simulated ping:
 
 | Check | Result |
 |---|---|
-| Brain spec (Luau) | 565 passed, 0 failed |
+| Brain spec (Luau) | 618 passed, 0 failed |
 | Roblox run: normal start on PC | 163 passed, 0 failed |
 | Roblox run: phone, no WindUI, controls fighting back | 49 passed, 0 failed |
 | Roblox run: start-up breaks halfway | 13 passed, 0 failed |
-| Real-game fight scenarios (9) | 62 passed, 0 failed |
-| Normal gauntlet, 12 seeds (the test requires all wins) | 12 of 12 won |
-| Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 9 of 12 won (12 of 12 with the hit check off) |
-| Brutal gauntlet (two bots attack at once, tougher bots) | 0 of 12 won |
+| Real-game fight scenarios (9) | 63 passed, 0 failed |
+| Runtime cases (12) | 141 passed, 0 failed |
+| Normal gauntlet, 12 seeds (the test requires 10 wins) | 11 of 12 won (12 of 12 on 3.4; the seed it loses changes with any small tweak) |
+| Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 10 of 12 won (9 of 12 on 3.4) |
+| Brutal gauntlet (two bots attack at once, tougher bots) | 0 of 12 won when last measured (version 2.5); not run since |
 | Brain cost | about 0.45 ms per update in Fengari |
 | Prediction A/B at 150 ms ping, 16 seeds | Bullets hit 78% with prediction on vs 76% off; skills 50.5% vs 47.6% (measured on version 2.2) |
 
@@ -503,7 +531,9 @@ The arena tells the brain exactly what every bot is doing. The real game doesn't
 | `known`: a counter stance, a block and an M1 played with their real ids, and a counter marker | not run (2.2 has no id table) | 9 of 9: no punch into the stance or the marker, guard up on their M1, guard break on their block |
 | `messages`: simulated clicks and keys never reach the game | 0 punches landed, 0 guards, 0 moves, 0 dashes (it sent 54 screen clicks that went nowhere; measured on 2.3.1) | 28 punches landed, guards and moves go through, dashes switch to the message route, no screen click used (2.4) |
 
-Both columns come from running the same test file against each version. The enemy in these fights doesn't hit back for damage, so they show whether the AI attacks and moves correctly, not whether it wins.
+Both columns come from running the same test file against each version.
+
+On version 3.5 the same file gives: `still` 14 punches landed, first hit at 1.0 s; `spam` 15 landed, first hit at 0.7 s; `strafe` 14 of 15 landed; `blocker` 12 punches in 12 s (a string at full pace would be 25 or more), a move that goes through the guard, and no jump. For 3.5 the mock world also moves the character when it dashes, and a forward dash that reaches the enemy lands its hit, because the way in is now a dash. The enemy in these fights doesn't hit back for damage, so they show whether the AI attacks and moves correctly, not whether it wins.
 
 The arena's bots are simpler than a real player, so the harder checks matter more. `tests/arena_ab.mjs` runs three of them:
 
@@ -525,7 +555,7 @@ Mirror results, 40 fights each, one setting changed on side A:
 | Downslams off | 14 | 26 |
 | Curved forward dash off | 17 | 23 |
 
-That's why jukes are off by default and the other three are on. Against a real person jukes might still bait a dash, so the switch stays.
+That's why jukes are off by default and the forward-dash read and the curved dash are on. Downslams won those mirror fights too, but in the live game the jump timing failed, so from 3.5 they are off by default. Against a real person jukes might still bait a dash, so the switch stays.
 
 Punch trap, 40 fights each:
 
@@ -541,7 +571,7 @@ The breakdown of what hit the punch trap AI found two problems, both now fixed:
 
 Version 2.3 against the old movement and targeting settings (`standoff` on, `directClose` off, `stickyTarget` off), 30 fights: the new defaults won 17, the old settings 13.
 
-On Hard, version 3.3 wins 12 of 12 (2.2 won 9; builds 3.0 to 3.2, which acted on the simulated plan, won 8 to 11). With 12 seeds, runs swing by about two wins, so that is not a clear gain. Brutal still beats it every time: two bots attacking at once is its weakest spot.
+On Hard, version 3.5 wins 10 of 12 and Normal 11 of 12. Its defaults follow what was reported from live fights (dash in first, dodge first, no jump strings, no shots from across the map), and the arena's bots are not the live game. On Hard, version 3.3 wins 12 of 12 (2.2 won 9; builds 3.0 to 3.2, which acted on the simulated plan, won 8 to 11). With 12 seeds, runs swing by about two wins, so that is not a clear gain. Brutal still beats it every time: two bots attacking at once is its weakest spot.
 
 The prediction gain is real but small, because the arena's bots move predictably. The arena is a test bed and not the real game: TSB's hitboxes, animation ids and timings differ, so tune the AnimDB and the cooldowns in `Brain.KITS` against the real game.
 
@@ -554,4 +584,4 @@ The prediction gain is real but small, because the arena's bots move predictably
 | `arena/core.js` | Deterministic sim: physics, kits, bot AI, waves, simulated latency |
 | `arena/lua_bridge.js` | Runs the brain in Fengari and passes snapshots and intents between JavaScript and Lua |
 | `arena/brain_src.js` | Generated by `npm run build` from the brain section |
-| `tests/` | Luau brain spec, Roblox mocks, headless gauntlet, `arena_ab.mjs` (mirror / gauntlet / pro A/B tool) |
+| `tests/` | Luau brain spec, Roblox mocks (start-up, phone, fight scenarios, runtime cases), headless gauntlet, `arena_ab.mjs` (mirror / gauntlet / pro A/B tool) |

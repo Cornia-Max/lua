@@ -11,6 +11,20 @@ local function check(name, cond, extra)
   end
 end
 
+-- Blocks 1-51 were written when jump strings, counter-before-dodge, stance
+-- guessing and the random dash-in were the defaults. They are options now
+-- (3.5): those blocks keep testing them by switching them on here. Blocks
+-- from 52 on use RealNew and run on the defaults the script ships with.
+local RealNew = Brain.new
+local CLASSIC = { useDownslam = true, dodgeFirst = false, readCounters = true, dashFirst = false, freeChoice = false, readKit = false,
+                  freePunches = 2, probeWait = true, probeGap = 0.5, watchBack = false, wakePunch = false }
+Brain.new = function(cfg)
+  local c = {}
+  for k, val in pairs(CLASSIC) do c[k] = val end
+  for k, val in pairs(cfg or {}) do c[k] = val end
+  return RealNew(c)
+end
+
 local function v(x, y, z) return { x = x, y = y or 3, z = z } end
 
 local function me(t)
@@ -230,7 +244,8 @@ do
   local b = Brain.new({ seed = 17, hitGate = 0.99, expBandit = false, expEnemyModel = false, autoDash = false, aggression = 1 })
   local o = foe(1, 0, -40)
   b:update(snap(0, me(), { o }, { ping = 0.4 }), 0.05)
-  local it = b:update(snap(0.05, me(), { foe(1, 6, -15, { vel = v(120, 0, 0) }) }, { ping = 0.4 }), 0.05)
+  -- (inside the distances the style gives the move: 7 to 14 studs for Point Blank)
+  local it = b:update(snap(0.05, me(), { foe(1, 6, -11, { vel = v(120, 0, 0) }) }, { ping = 0.4 }), 0.05)
   check("gate skips", b.stats.gatedSkips > 0, b.stats.gatedSkips)
 end
 
@@ -263,7 +278,8 @@ do
   check("skill pressed", fired ~= nil)
   local key = fired and b.kit.moves[fired].key
   local before = key and b.ready[key] or 0
-  b:update(snap(1.0, self2(), { foe(1, 0, -14) }), 0.05)
+  -- (the target has moved out of the move's distances, so it isn't simply pressed again)
+  b:update(snap(1.0, self2(), { foe(1, 0, -24) }), 0.05)
   check("dropped press refunded", key ~= nil and (b.ready[key] or 0) < before and (b.stats.dropped or 0) >= 1, b.stats.dropped)
 end
 
@@ -558,7 +574,7 @@ do
   local b = Brain.new({ seed = 74, aggression = 1, reactChance = 1 })
   local used = false
   for i = 0, 10 do
-    local it = b:update(snap(i * 0.05, me(), { foe(1, 0, -7.5, { look = { x = 1, z = 0 } }) }), 0.05)
+    local it = b:update(snap(i * 0.05, me(), { foe(1, 0, -6.5, { look = { x = 1, z = 0 } }) }), 0.05)
     if it.skill then used = true end
   end
   check("no gap-closer from two steps away", not used)
@@ -1080,7 +1096,7 @@ do
     local t = i * 0.05
     local it = b3:update(snap(t, me(), { guess(1, 0, -4, 0, "skill", { kit = "HeroHunter", attackRange = 9 }) }, { guessing = true }), 0.05)
     if it.m1 or it.skill then hits = hits + 1 end
-    if it.state == "BAIT" then sawBait = true end
+    if it.state == "HOLD" then sawBait = true end
   end
   check("no hit thrown into a possible counter stance", hits == 0, hits)
   check("waits the stance out", sawBait)
@@ -1096,7 +1112,7 @@ do
   b4:update(snap(0, me(), { foe(1, 0, -3, { look = { x = 0, z = 1 }, stunned = true }) }), 0.05)
   check("string started", b4.route ~= nil)
   local c1 = b4:update(snap(0.4, me(), { foe(1, 0, -3, { look = { x = 0, z = 1 }, countering = true }) }), 0.05)
-  check("string dropped on a counter stance", c1.m1 ~= true and b4.route == nil and c1.state == "BAIT", c1.state)
+  check("string dropped on a counter stance", c1.m1 ~= true and b4.route == nil and c1.state == "HOLD", c1.state)
 
   -- (c) our own counter: thrown at a fresh swing in reach, not at a stale one
   local b5 = Brain.new({ seed = 905, kit = "HeroHunter", reactChance = 1, reactionTime = 0 })
@@ -1235,8 +1251,8 @@ do
     end
   end
   check("all 13 characters have a style with valid combos", okAll, why)
-  check("styles differ: Hero Hunter's short string is the Kyoto", Brain.KITS.HeroHunter.routeLabels.bnb ~= nil
-    and string.find(Brain.KITS.HeroHunter.routeLabels.bnb, "Kyoto", 1, true) ~= nil)
+  check("styles differ: Hero Hunter's main string is built on Flowing Water", Brain.KITS.HeroHunter.routeLabels.bnb ~= nil
+    and string.find(Brain.KITS.HeroHunter.routeLabels.bnb, "Flowing Water", 1, true) ~= nil)
   check("zoner opens from range: Wild Psychic tries Crushing Pull first", Brain.KITS.WildPsychic.approach[1] == 1)
   check("brawler walks in: The Strongest Hero has no ranged opener", #Brain.KITS.StrongestHero.approach == 0)
 
@@ -1252,7 +1268,7 @@ do
     if #seq >= 7 then break end
   end
   local got = table.concat(seq, " ")
-  check("Hero Hunter plays its Kyoto string", string.find(got, "m m m U s1 ds s2", 1, true) == 1, got)
+  check("Hero Hunter plays its string: three punches, Flowing Water, Hunter's Grasp", string.find(got, "m m m s1 s3", 1, true) == 1, got)
   check("the state text names the technique", b.kit.routeLabels.bnb ~= nil)
 
   -- The Strongest Hero, their evasive is down: the full combo, by name
@@ -1616,12 +1632,16 @@ do
   local b3 = Brain.new({ seed = 1705, reactChance = 1, reactionTime = 0, blockGuesses = false, expAnticipation = false, simWait = false,
                          useSkills = false })
   local blocks, m1s = 0, 0
+  local hp3, counted3 = 100, -1
   for i = 0, 60 do
     local t = i * 0.05
     local n = math.floor(t / 0.5)
+    -- (its punches do land: each takes 3 off them a moment later)
+    if t - b3.lastM1 >= 0.15 and counted3 ~= b3.lastM1 and b3.lastM1 > -50 then hp3 = hp3 - 3; counted3 = b3.lastM1 end
     local it = b3:update(snap(t, me(), { foe(1, 0, -3, { action = "skill", attacking = true, attackKind = "melee", attackRange = 9,
-      actionT = n * 0.5, actionSure = false, look = { x = 0, z = 1 } }) }, { guessing = true }), 0.05)
-    if it.block then blocks = blocks + 1 end
+      actionT = n * 0.5, actionSure = false, hp = hp3, look = { x = 0, z = 1 } }) }, { guessing = true }), 0.05)
+    -- (a guard while its own string is on cooldown is a different rule: not counted here)
+    if it.block and t >= (b3.ready.m1string or 0) then blocks = blocks + 1 end
     if it.m1 then m1s = m1s + 1 end
   end
   check("guessed animations: no guard, it punches", blocks <= 6 and m1s >= 6, blocks .. " blocks, " .. m1s .. " punches")
@@ -1745,7 +1765,8 @@ do
   -- a 4th punch that would miss is not thrown
   local b = Brain.new({ seed = 2001, reactChance = 1, reactionTime = 0, useSkills = false, autoDash = false, useStyle = false })
   for i = 0, 3 do b:update(snap(i * 0.05, me(), { foe(1, 0, -5 - i * 0.05, { vel = v(0, 0, -16), look = { x = 0, z = 1 } }) }), 0.05) end
-  b.combo, b.lastM1, b.lockUntil = 3, -0.2, 0      -- three thrown, the 4th is due
+  b.combo, b.lastM1, b.lockUntil = 3, -0.2, 0      -- three thrown (and landed), the 4th is due
+  b.mem[1].hitByMeT, b.mem[1].dry = 0.1, 0
   b.route = nil
   local threw = false
   for i = 5, 10 do
@@ -1783,9 +1804,12 @@ do
     if it.m1 and not it.jump and not it.slam then m1s = m1s + 1 end
     if it.jump or it.slam or it.skill or it.dash then commits = commits + 1 end
   end
-  check("hits not landing: the combo is dropped", (b.stats.combosDropped or 0) >= 2, b.stats.combosDropped)
+  check("hits not landing: the combo is dropped", (b.stats.combosDropped or 0) >= 1, b.stats.combosDropped)
   check("hits not landing: no jump, slam, dash or move thrown at air", commits == 0, commits)
   check("it keeps probing with punches", m1s >= 4, m1s)
+  -- (a string at full pace would be 10 or more punches in these 4 seconds)
+  check("but it slows down: each probe waits for the verdict on the last", m1s <= 7, m1s)
+  check("the dry run is counted", (b.mem[1].dry or 0) >= 3, b.mem[1].dry)
   -- punches that land (health drops after each): the combo goes on to its downslam
   local b2 = Brain.new({ seed = 2102, reactChance = 1, reactionTime = 0, autoDash = false })
   local hp, counted, slams = 100, -1, 0
@@ -1793,11 +1817,11 @@ do
     local t = i * 0.05
     if t - b2.lastM1 >= 0.15 and counted ~= b2.lastM1 and b2.lastM1 > -50 then hp = hp - 3; counted = b2.lastM1 end
     local it = b2:update(snap(t, me(), { foe(1, 0, -4, { hp = hp, look = { x = 0, z = 1 } }) }, { guessing = true }), 0.05)
-    if it.slam then slams = slams + 1 end
+    if it.skill then slams = slams + 1 end
   end
   -- (one drop is fine: after a long move the last confirmed hit is stale, and it starts a fresh string)
-  check("hits landing: the combo carries on to the slam", slams >= 1 and (b2.stats.combosDropped or 0) <= 2,
-    slams .. " slams, " .. tostring(b2.stats.combosDropped) .. " dropped")
+  check("hits landing: the combo carries on to its move", slams >= 1 and (b2.stats.combosDropped or 0) <= 2,
+    slams .. " moves, " .. tostring(b2.stats.combosDropped) .. " dropped")
   -- a punch that hit air is a miss, not a guard: no guard break at nobody
   local b3 = Brain.new({ seed = 2103, reactChance = 1, reactionTime = 0, useSkills = false, autoDash = false })
   local guardBreaks = 0
@@ -1824,6 +1848,329 @@ do
     if it.jump or it.slam or it.dash then threw = threw + 1 end
   end
   check("the check can be switched off", threw >= 1 and (b4.stats.combosDropped or 0) == 0, threw)
+end
+
+
+--------------------------------------------------------------------------------
+-- From here on: the defaults the script ships with (RealNew), 3.5.
+--------------------------------------------------------------------------------
+local function quick(extra)
+  local c = { seed = 5200, reactChance = 1, reactionTime = 0 }
+  for k, val in pairs(extra or {}) do c[k] = val end
+  return RealNew(c)
+end
+local sure = { action = "m1", attacking = true, attackKind = "melee", attackRange = 6, actionSure = true }
+local function swing(at, extra)
+  local e = { look = { x = 0, z = 1 } }
+  for k, val in pairs(sure) do e[k] = val end
+  e.actionT = at
+  for k, val in pairs(extra or {}) do e[k] = val end
+  return e
+end
+
+-- 52. it knows who it is fighting: the game's own names for the characters
+do
+  local codes = { Bald = "StrongestHero", Hunter = "HeroHunter", Zombie = "UndyingHero", Batter = "BrutalDemon",
+                  Blade = "BladeMaster", Esper = "WildPsychic", Purple = "MartialArtist", Tech = "TechProdigy",
+                  Monster = "MonsterForm", Cyborg = "DestructiveCyborg", Ninja = "DeadlyNinja", KJ = "KJ" }
+  local bad = {}
+  for code, key in pairs(codes) do
+    if Brain.findKit(code) ~= key then bad[#bad + 1] = code .. "=" .. tostring(Brain.findKit(code)) end
+  end
+  check("every character code the game uses is known", #bad == 0, table.concat(bad, " "))
+  check("first names work too", Brain.findKit("Garou") == "HeroHunter" and Brain.findKit("Genos") == "DestructiveCyborg")
+  check("a name it doesn't know is nobody", Brain.findKit("Banana") == nil)
+  local b = quick()
+  local it = b:update(snap(0, me(), { foe(1, 0, -6, { kit = "HeroHunter" }) }), 0.05)
+  check("the label says who it is up against", it.debug.vs == "Hero Hunter", it.debug.vs)
+  check("and it knows that character has a counter", b.mem[1].hasCounter == true)
+  -- a counter that only exists while awakened is forgotten when the awakening ends
+  local b2 = quick()
+  b2:update(snap(0, me(), { foe(1, 0, -6, { kit = "StrongestHero", awakened = true }) }), 0.05)
+  local had = b2.mem[1].hasCounter
+  b2:update(snap(0.05, me(), { foe(1, 0, -6, { kit = "StrongestHero", awakened = false }) }), 0.05)
+  check("an awakening-only counter is not remembered after it", had == true and b2.mem[1].hasCounter == false)
+end
+
+-- 53. free choice: punches that land, then the move worth most; nothing at air
+do
+  local b = quick({ autoDash = false })
+  local hp, counted, firstMoveAt, moveName, punchesBefore, jumps = 100, -1, nil, nil, 0, 0
+  for i = 0, 60 do
+    local t = i * 0.05
+    if t - b.lastM1 >= 0.15 and counted ~= b.lastM1 and b.lastM1 > -50 then hp = hp - 3; counted = b.lastM1 end
+    local it = b:update(snap(t, me(), { foe(1, 0, -4, { hp = hp, look = { x = 0, z = 1 } }) }, { guessing = true }), 0.05)
+    if it.jump then jumps = jumps + 1 end
+    if it.skill and not firstMoveAt then firstMoveAt, moveName = t, it.skillName end
+    if it.m1 and not firstMoveAt then punchesBefore = punchesBefore + 1 end
+  end
+  check("hits landing: a move is chosen after two punches have landed", firstMoveAt ~= nil and punchesBefore >= 2 and punchesBefore <= 3,
+    tostring(firstMoveAt) .. " after " .. punchesBefore)
+  check("for Undying Hero that move is Grave Maker", moveName == "Grave Maker", moveName)
+  check("no jump anywhere in it", jumps == 0, jumps)
+  check("the stun it works with comes from the timing data", b.mem[1].stunEnd ~= nil)
+  check("the delay from press to damage is measured", b.hitDelay ~= nil and b.hitDelay > 0.1 and b.hitDelay < 0.4, b.hitDelay)
+  -- hits not landing: no move, no dash, and never a 4th punch at nothing
+  local b2 = quick()
+  local commits, m1s, most = 0, 0, 0
+  for i = 0, 80 do
+    local it = b2:update(snap(i * 0.05, me(), { foe(1, 0, -4, { look = { x = 0, z = 1 } }) }), 0.05)
+    if it.skill or it.jump or it.dash then commits = commits + 1 end
+    if it.m1 then m1s = m1s + 1 end
+    if b2.combo > most then most = b2.combo end
+  end
+  check("hits not landing: no move, jump or dash thrown at air", commits == 0, commits)
+  check("it still probes, slower", m1s >= 3 and m1s <= 9, m1s)
+  check("the 4th punch is never thrown unconfirmed", most <= 3, most)
+  -- a move that missed on this player counts for less next time
+  local o = { class = "player:X", name = "X", id = 9 }
+  check("a move never thrown is trusted", b2:_trust(o, "Grave Maker") == 1)
+  b2:_noteMove(o, "Grave Maker", false)
+  check("one miss halves it", math.abs(b2:_trust(o, "Grave Maker") - 0.5) < 1e-6, b2:_trust(o, "Grave Maker"))
+  b2:_noteMove(o, "Grave Maker", true)
+  b2:_noteMove(o, "Grave Maker", true)
+  check("landing it again wins it back", b2:_trust(o, "Grave Maker") > 0.7)
+  local saved = b2:exportTraining()
+  local fresh = quick()
+  fresh:importTraining(saved)
+  check("what it learned about each move is saved and loaded", fresh:_trust(o, "Grave Maker") == b2:_trust(o, "Grave Maker"))
+  -- every move knows its damage
+  local missing = {}
+  for _, key in ipairs(Brain.kitList()) do
+    local kit = Brain.prepareKit(Brain.KITS[key])
+    for _, mv in ipairs(kit.moves) do
+      if type(mv.dmg) ~= "number" or type(mv.stunT) ~= "number" or mv.leaves == nil then missing[#missing + 1] = key .. ":" .. mv.name end
+    end
+  end
+  check("every move has a damage figure, a result and a stun time", #missing == 0, table.concat(missing, ", "))
+end
+
+-- 54. the way in is a forward dash at the right distance
+do
+  local b = quick()
+  local it = b:update(snap(0, me(), { foe(1, 0, -12, { look = { x = 0, z = 1 } }) }), 0.05)
+  check("at dash distance it dashes in, first thing", it.dash == "front", tostring(it.dash) .. " " .. tostring(it.state))
+  local b2 = quick()
+  local it2 = b2:update(snap(0, me(), { foe(1, 0, -12, { blocking = true, look = { x = 0, z = 1 } }) }), 0.05)
+  check("not into a raised guard", it2.dash ~= "front", it2.dash)
+  local b3 = quick()
+  local it3 = b3:update(snap(0, me(), { foe(1, 0, -30, { look = { x = 0, z = 1 } }) }), 0.05)
+  check("too far for the dash: it walks in", it3.dash == nil and it3.move.z < -0.5, it3.dash)
+  -- a ranged move is only thrown inside the distances its style gives it
+  local kit = Brain.prepareKit(Brain.KITS.UndyingHero)
+  local far = false
+  local b4 = quick({ autoDash = false })
+  for i = 0, 40 do
+    local r = b4:update(snap(i * 0.05, me(), { foe(1, 0, -24, { look = { x = 0, z = 1 }, vel = v(12, 0, 0) }) }), 0.05)
+    if r.skillName == "Blast Breaker" then far = true end
+  end
+  check("Blast Breaker is not thrown from across the map", far == false)
+  check("the kit has no jump string by default", (function()
+    for name, steps in pairs(kit.routes) do
+      if name == "bnb" or name == "dashcombo" or name == "dump" then
+        for _, st in ipairs(steps) do
+          if st[1] == "m1jump" or st[1] == "slam" or st[1] == "upper" or st[1] == "jump" then return false end
+        end
+      end
+    end
+    return true
+  end)())
+end
+
+-- 55. dodge first: the first swing is side-dashed, the rest (and no dash) guarded
+do
+  local b = quick({ autoCounter = false })
+  local it = b:update(snap(0.05, me(), { foe(1, 0, -4, swing(0)) }), 0.05)
+  check("their first swing: side dash out of it", it.state == "EVADE" and (it.dash == "left" or it.dash == "right"), tostring(it.state) .. " " .. tostring(it.dash))
+  local b2 = quick({ autoCounter = false })
+  b2.ready.side = 99
+  local it2 = b2:update(snap(0.05, me(), { foe(1, 0, -4, swing(0)) }), 0.05)
+  check("no side dash ready: guard", it2.block == true, it2.state)
+end
+
+-- 56. rating a player from what they have done
+do
+  local b = quick()
+  local p = b:_profile("Turtle")
+  check("nothing seen yet: unknown", b:_rate(p).kind == "unknown")
+  p.myHit, p.myBlocked, p.myMiss, p.swings, p.landed = 2, 7, 3, 10, 6
+  local r = b:_rate(p)
+  check("guards and slips most of our punches, lands most of theirs: strong", r.kind == "strong", r.kind)
+  local q = b:_profile("Dummy")
+  q.myHit, q.myBlocked, q.myMiss, q.swings, q.landed, q.whiffs = 14, 0, 1, 10, 1, 8
+  check("takes everything, lands nothing: weak", b:_rate(q).kind == "weak", b:_rate(q).kind)
+  local fresh = quick()
+  fresh:importTraining(b:exportTraining())
+  check("the rating survives a save and load", fresh:_rate(fresh:_profile("Turtle")).kind == "strong")
+end
+
+-- 57. knocked down: up again and straight back at them, or out
+do
+  local b = quick({ autoEvasive = false })
+  for i = 0, 10 do b:update(snap(i * 0.05, me({ ragdolled = true }), { foe(1, 0, -4, { look = { x = 0, z = 1 } }) }), 0.05) end
+  local punched, blocked = false, false
+  for i = 11, 18 do
+    local it = b:update(snap(i * 0.05, me(), { foe(1, 0, -4, swing(0.5)) }), 0.05)
+    if it.m1 then punched = true end
+    if it.block then blocked = true end
+  end
+  check("just up, their punches coming: it punches through them (get-up immunity)", punched and not blocked,
+    tostring(punched) .. " " .. tostring(blocked))
+  -- put down twice in a row: out with a side dash
+  local b2 = quick({ autoEvasive = false })
+  for i = 0, 5 do b2:update(snap(i * 0.05, me({ ragdolled = true }), { foe(1, 0, -4) }), 0.05) end
+  for i = 6, 30 do b2:update(snap(i * 0.05, me(), { foe(1, 0, -4, { stunned = true }) }), 0.05) end
+  for i = 31, 36 do b2:update(snap(i * 0.05, me({ ragdolled = true }), { foe(1, 0, -4) }), 0.05) end
+  b2.ready.side = 0
+  local it2 = b2:update(snap(37 * 0.05, me(), { foe(1, 0, -4) }), 0.05)
+  check("down twice in ten seconds: up and out with a side dash", it2.state == "ESCAPE" and it2.dash ~= nil, tostring(it2.state))
+end
+
+-- 58. the field: someone coming up behind while it fights
+do
+  local b = quick({ autoDash = false })
+  local st = nil
+  for i = 0, 6 do
+    local z = 9 - i * 0.5
+    local it = b:update(snap(i * 0.05, me(), { foe(1, 0, -4, { stunned = true }),
+      foe(2, 0, z, { vel = v(0, 0, -10), look = { x = 0, z = -1 } }) }), 0.05)
+    if it.state == "REPOSITION" or it.state == "EVADE" then st = it.reason end
+  end
+  check("someone closing in behind is seen and stepped out of", st ~= nil and string.find(st, "behind", 1, true) ~= nil, st)
+  check("and is an enemy from then on", b:_hostile({ _m = b.mem[2] }, 0.3) == true)
+  local b2 = quick({ autoDash = false })
+  local moved = false
+  for i = 0, 20 do
+    local it = b2:update(snap(i * 0.05, me(), { foe(1, 0, -4, { stunned = true }),
+      foe(2, 0, 9, { look = { x = 0, z = -1 } }) }), 0.05)
+    if it.state == "REPOSITION" or it.state == "EVADE" then moved = true end
+  end
+  check("someone only standing behind is left alone", moved == false)
+end
+
+-- 59. pinned to a wall
+do
+  local function pinned(hp, t)
+    local m0 = me({ hp = hp })
+    m0.wallDir, m0.wallDist = { x = 0, z = 1 }, 3
+    return snap(t, m0, { foe(1, 0, -4, { look = { x = 0, z = 1 } }) })
+  end
+  local b = quick()
+  b:update(pinned(100, 0), 0.05)
+  b.lockUntil = 0
+  local it = b:update(pinned(90, 0.05), 0.05)
+  check("wall behind, them in front, taking hits: out along the wall", it.state == "ESCAPE", it.state .. " " .. tostring(it.reason))
+  check("the dash goes sideways, not into the wall", it.dash == "left" or it.dash == "right", it.dash)
+  local b2 = quick()
+  b2:update(pinned(100, 0), 0.05)
+  local it2 = b2:update(pinned(100, 0.05), 0.05)
+  check("a wall behind us is nothing while we aren't being hit", it2.state ~= "ESCAPE", it2.state)
+  -- a wall to one side: every side dash goes the other way
+  local b3 = quick()
+  local m3 = me()
+  m3.wallDir, m3.wallDist = { x = 1, z = 0 }, 3
+  local tg = foe(1, 0, -4)
+  tg._ux, tg._uz = 0, -1
+  local dA = b3:_sideFor({}, m3, tg)
+  m3.wallDir = { x = -1, z = 0 }
+  local dB = b3:_sideFor({}, m3, tg)
+  check("side dashes go away from a wall beside us", dA ~= dB and (dA == "left" or dA == "right"), tostring(dA) .. "/" .. tostring(dB))
+end
+
+-- 60. what the code review found
+do
+  -- an animation it only guesses at, from someone standing by, doesn't make them an attacker
+  local b = quick({ blockGuesses = false })
+  local repos = 0
+  for i = 0, 40 do
+    local t = i * 0.05
+    local by = { look = { x = -1, z = 0 } }
+    if t > 0.5 and t < 1.2 then by.action, by.attacking, by.attackKind, by.attackRange, by.actionT, by.actionSure = "skill", true, "melee", 8, 0.5, false end
+    local it = b:update(snap(t, me(), { foe(1, 0, -4, { stunned = true }), foe(2, 6, 0, by) }, { guessing = true }), 0.05)
+    if it.state == "REPOSITION" then repos = repos + 1 end
+  end
+  check("an onlooker's unknown animation doesn't make it back off", repos == 0, repos)
+  check("and isn't booked as a swing of theirs", (b.profiles["Bot2"] and b.profiles["Bot2"].swings or 0) == 0)
+  -- jump strings switched off: a route written with them has no jump in it
+  local c = Brain.new({ seed = 6001, reactChance = 1, reactionTime = 0, useDownslam = false, kit = "MartialArtist", autoDash = false })
+  local jumps = 0
+  for i = 0, 60 do
+    local it = c:update(snap(i * 0.05, me(), { foe(1, 0, -4, { stunned = true }) }), 0.05)
+    if it.jump or it.slam then jumps = jumps + 1 end
+  end
+  check("jump strings off means no jump, whatever the route says", jumps == 0, jumps)
+  -- a route isn't timed out by its own move's animation
+  local d = Brain.new({ seed = 6002, reactChance = 1, reactionTime = 0, kit = "HeroHunter", confirmHits = false })
+  d:_startRoute("bnb", foe(1, 0, -4), 0)
+  d.route.stepT = 0
+  d.lockUntil = 1.9
+  local tg = foe(1, 0, -4, { stunned = true })
+  tg._d, tg._m = 4, {}
+  check("a move with a long animation doesn't end its own string", d:_runRoute({ move = {} }, me(), tg, d.kit.moves, false, 1.8, 0) == "busy")
+  -- awakened, against a guard: something a guard doesn't stop
+  local e = quick({ autoDash = false })
+  local used = nil
+  for i = 0, 30 do
+    local it = e:update(snap(i * 0.05, me({ awakened = true }), { foe(1, 0, -4, { blocking = true, look = { x = 0, z = 1 } }) }), 0.05)
+    if it.skillName and not used then used = it.skillName end
+  end
+  check("awakened, facing a guard: a move that goes through it", used == "Stay Put" or used == "Phantom Frenzy" or used == "Sky High", used)
+  -- a press the game never took is not a punch they guarded
+  local f = quick()
+  local mm = me()
+  mm.busyKnown = true
+  local dry = 0
+  for i = 0, 40 do
+    local it = f:update(snap(i * 0.05, mm, { foe(1, 0, -4, { look = { x = 0, z = 1 } }) }, { guessing = true }), 0.05)
+  end
+  dry = f.mem[1].noDmg or 0
+  check("presses the game ate aren't read as a guard", dry == 0 and (f.stats.dropped or 0) >= 2, dry .. " / " .. tostring(f.stats.dropped))
+  -- a new awakening, a new life: cooldowns from before are gone
+  local g = quick()
+  g:update(snap(0, me(), {}), 0.05)
+  g.ready.a1, g.ready.b1 = 500, 500
+  g:update(snap(0.05, me({ awakened = true }), {}), 0.05)
+  check("a new awakening starts with its moves fresh", g.ready.a1 == nil and g.ready.b1 == 500)
+  local dead = me()
+  dead.dead = true
+  g:update(snap(0.1, dead, {}), 0.05)
+  g:update(snap(0.15, me(), {}), 0.05)
+  check("a new life starts with every cooldown fresh", g.ready.b1 == nil)
+end
+
+-- 61. the awakening: only the moves the game is actually showing
+do
+  local b = quick({ autoDash = false })
+  local function awake(tools)
+    local m0 = me({ awakened = true })
+    m0.tools = tools
+    return m0
+  end
+  -- the axe set is out: Sky High, Stay Put, Devastation (Phantom Frenzy belongs to the pistols)
+  local axe = { skyhigh = true, stayput = true, devastation = true }
+  local used = {}
+  for i = 0, 120 do
+    local it = b:update(snap(i * 0.05, awake(axe), { foe(1, 0, -4, { stunned = true }) }), 0.05)
+    if it.skillName then used[it.skillName] = true end
+  end
+  check("awakened: it uses the moves on the bar", used["Stay Put"] or used["Sky High"] or used["Devastation"])
+  check("and never presses one that isn't there", used["Phantom Frenzy"] == nil)
+  -- tools it can't match to this character at all: nothing is held back
+  local c = quick({ autoDash = false })
+  local any = false
+  for i = 0, 60 do
+    local it = c:update(snap(i * 0.05, awake({ somethingelse = true }), { foe(1, 0, -4, { stunned = true }) }), 0.05)
+    if it.skillName then any = true end
+  end
+  check("an unrecognised bar doesn't freeze its moves", any)
+  -- a shot is not thrown from range when the style gives it no distances
+  local d = quick({ autoDash = false })
+  local shot = false
+  for i = 0, 40 do
+    local it = d:update(snap(i * 0.05, me(), { foe(1, 0, -9, { countering = true, action = "counter", actionT = 0, actionSure = true }) }), 0.05)
+    if it.skillName == "Blast Breaker" then shot = true end
+  end
+  check("Undying Hero doesn't shoot Blast Breaker from range, even at a counter stance", shot == false)
 end
 
 print(string.format("brain spec: %d passed, %d failed", passed, failed))

@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   UNDYING HERO AI  ::  an AI that plays The Strongest Battlegrounds
-  Version 3.4.0-exp   (single-file build)
+  Version 3.5.0-exp   (single-file build)
 ================================================================================
 
   WHAT THIS IS
@@ -22,43 +22,92 @@
       so the AI reads your tools and knows who you play, and whether you're
       awakened. Switch character and it follows within a few seconds.
     * Or pick it yourself: CHAR button on the panel, or Main tab -> Character.
-    * It reads the enemy's tools the same way: it knows their counter before
-      they use it and sees their awakening the moment their moves change.
+    * It knows who it is fighting. TSB marks every character with the game's
+      own short name for it (the "Character" attribute: "Bald", "Hunter",
+      "Zombie", "Batter", "Blade", "Esper", ...). Up to 3.4 the AI didn't
+      know those names, and other players' move tools aren't sent to your
+      phone, so it never recognised anyone it fought. Now the label says
+      "vs Hero Hunter", and it knows their counter, how far each of their
+      moves reaches and whether a guard stops it.
 
-  FIGHTING STYLES (new in 2.5; Main tab shows the one in use)
-    Every character is played its own way (the table Brain.STYLES):
-    * its own combos, taken from the TSB wiki's Combos page and the
-      community techs: a short safe string used most of the time, a string
-      after a forward dash lands, and the full combo when the enemy's
-      evasive is down and they can't escape it. Examples: Hero Hunter does
-      3 M1, mini uppercut, Flowing Water, side dash, Lethal Whirlwind Stream
-      (the "Kyoto"); The Strongest Hero does Consecutive Punches, Shove,
-      side dash, Uppercut, 3 M1, mini uppercut, Normal Punch.
-    * its way in: brawlers walk and dash in, zoners (Wild Psychic, Sorcerer,
-      Tech Prodigy, Destructive Cyborg) shoot on the way, others open with
-      their gap closer.
-    * reading the fight: two or more enemies in reach -> the character's
-      crowd move; their counter is ready -> a grab or a shot first (a
-      counter can't catch those); they block -> the guard break; they are
-      down -> a move that hits downed targets.
-    The label over its head names the technique it is doing.
-    Combat tab -> "Character styles" switches this off (generic combos).
+  HOW IT FIGHTS NOW (new in 3.5)
+    A code review of the whole script (about 45 confirmed faults) and a
+    series of live fights reported by its user changed how it fights:
+    * NO SCRIPT. Up close every moment is a choice between the next punch
+      and each move that is ready, and it takes the one worth most:
+          chance it lands  x  the damage it does  x  its record on this player
+      While they are stunned by one of its hits, a move that comes out
+      before that stun ends lands for sure; one that comes out later only
+      lands if they let it. Each move's damage, startup and what it leaves
+      them in come from the TSB wiki (Brain.MOVE_DATA, 100 moves; numbers
+      the wiki doesn't give are marked as estimates). It looks one step
+      ahead (Grave Maker leaves them beside it for Point Blank; Point Blank
+      first would fling them away). A move that missed on a player counts
+      for half the next time: it corrects its own mistakes, and that record
+      is saved with the training.
+    * THE WAY IN is a forward dash thrown from 7 to 18 studs: the dash lands
+      the first hit, two punches follow, then the move. Not into a raised
+      guard or a counter stance it can see. Knocked away, it walks up and
+      dashes in again.
+    * EVERY HIT IS CHECKED. Their health has to drop. At most three punches
+      go out with nothing confirmed, the fourth (the one that stuns whoever
+      throws it at nothing) never does, and after that it probes one punch
+      at a time. No move, dash or jump follows a punch that didn't land.
+      It measures how long a punch takes from the press to their health
+      dropping and uses that for the next verdict.
+    * NO JUMP STRINGS by default (downslam, mini uppercut): their timing
+      did not hold up in the live game. Combat tab brings them back.
+    * NO BAIT. It no longer backs off players because their character has
+      a counter. A counter stance it actually sees (the game's marker, or
+      the animation by its id) is not punched into; nothing else is.
+    * DODGE FIRST. The first swing of their string is side-dashed (to the
+      side with room, away from a wall) and punished; with no side dash
+      ready it guards.
+    * IT READS THEIR CHARACTER. An animation it can't name, from a character
+      it knows, standing free, looking at it and inside the reach of one of
+      that character's moves that isn't cooling down, is read as that move
+      (the most dangerous one that fits) and answered as that move: a guard,
+      or a dash when a guard doesn't stop it.
+    * KNOCKED DOWN: the ragdoll cancel goes to the side with room. Up again,
+      nothing can stun it for half a second (TSB's get-up immunity), so it
+      punches through their punches; put down twice in ten seconds, it side
+      dashes out instead and comes back with the dash. (Up to 3.4 a move it
+      was thrown out of kept it "busy" for the rest of that move's
+      animation after it stood up.)
+    * THE FIELD. Anyone walking or dashing up on its back while it fights
+      is treated as an enemy and stepped out of, so both are in front.
+      Someone only standing by is left alone. Pinned to a wall with their
+      hits landing, it gets out along the wall first.
+    * HURT (under 35% health): the character's space move pushes them off
+      (Undying Hero: Blast Breaker up close, never from across the map),
+      and it only goes in on an opening.
+    * IT RATES EVERY PLAYER from how they defend and attack (how much of its
+      offense they guard or slip, how much of theirs lands): weak, average
+      or strong, shown on the label and saved. Someone who rarely guards or
+      slips is hit with the slower, harder moves; a strong defender is not
+      trusted to stand still for them.
+    What it still can't know: TSB publishes almost no frame data, so stun
+    lengths and startups are estimates, corrected only by what it measures
+    and by each move's record.
+
+  FIGHTING STYLES (researched again for 3.5; Main tab shows the one in use)
+    Every character has a style (the table Brain.STYLES): the strings its
+    choices lean towards, the moves that go through a guard, the moves
+    worth throwing on the way in and between which distances, the move
+    that makes room, the crowd move, and how its awakening is played. No
+    style contains a jump. Three of the thirteen:
+    * Undying Hero: dash in, two punches, Grave Maker, Point Blank on the
+      launched body; Blast Breaker only up close; awakened, Stay Put's long
+      stun into Devastation point-blank.
+    * The Strongest Hero: two punches, Consecutive Punches, one more punch,
+      Normal Punch; Shove and Uppercut through a guard.
+    * Hero Hunter: three punches, Flowing Water, Hunter's Grasp on the
+      downed body, dash back in for Lethal Whirlwind Stream.
+    Combat tab -> "Free choice" off brings back fixed strings (the style's
+    own), with every step still hit-checked; a string that failed once on a
+    player is then not tried on them again for a while.
     Wall combos: when the game offers one (someone knocked into a wall) it
     takes it at once.
-
-  HIT-CONFIRMED COMBOS (new in 3.4)
-    Up to 3.3 a combo, once started, ran to its end whether or not anything
-    was landing: punches, jump, slam, dash and move, all thrown at air. Now
-    it checks. The first two punches are thrown regardless; from the third
-    step on, and before every jump, slam, uppercut, dash or move, one of
-    its hits has to have landed a moment ago (their health dropped, or the
-    game shows them stunned or down). If not, the combo is dropped and it
-    reads the fight again.
-    It also tells a miss from a guard: a punch that hit air (they were out
-    of reach by then, or down) no longer counts towards "they are
-    blocking", which used to send it jumping for a guard break at nobody.
-    The label shows what the last punch did: landed, missed, or no damage.
-    Combat tab -> Check hits before continuing a combo.
 
   SPEED ON A PHONE, AND WHAT BEATS ITS TECHNIQUES (new in 3.3)
     * Speed governor: it measures the game's frame rate and how long the
@@ -272,7 +321,7 @@
       awakening  KeyPress G
     Dashes still use a simulated Q, because the game's own dash code moves
     the character; each dash is checked (the game marks a dashing character,
-    and a dash is fast), and after two that didn't happen dashes switch to a
+    and a dash is fast), and after three that didn't happen dashes switch to a
     dash message plus a push. Jumping sets the humanoid's Jump directly.
     If punches sent as messages start no punch animation, the M1 watchdog
     falls back to clicks and taps; moves fall back to the keys the same way.
@@ -415,7 +464,7 @@ local Brain = (function()
 --@@BRAIN_BEGIN
 local Brain = {}
 Brain.__index = Brain
-Brain.VERSION = "3.4.0-exp"
+Brain.VERSION = "3.5.0-exp"
 
 local sqrt, abs, floor, exp, log = math.sqrt, math.abs, math.floor, math.exp, math.log
 local cos, sin = math.cos, math.sin
@@ -461,6 +510,7 @@ end
 -- Deterministic Park-Miller RNG on doubles (identical in Luau and Lua 5.3).
 local function makeRng(seed)
   local s = (floor(abs(tonumber(seed) or 1)) % 2147483646) + 1.0
+  for _ = 1, 4 do s = (s * 16807.0) % 2147483647.0 end    -- (a small seed's first numbers are all near 0)
   return function()
     s = (s * 16807.0) % 2147483647.0
     return s / 2147483647.0
@@ -507,7 +557,7 @@ end
 Brain.KITS = {
   -- Undying Hero (Zombieman). Both M1 finals launch upward, so Twisted works.
   UndyingHero = {
-    name = "Undying Hero", based = "Zombieman", awakenName = "Unkillable", twisted = true,
+    name = "Undying Hero", based = "Zombieman", code = "Zombie", awakenName = "Unkillable", twisted = true,
     reviveOnAwaken = true,   -- the death awakening revives: worth holding the bar
     m1Range = 5.5, m1Windup = 0.12, m1Interval = 0.34, comboLength = 4, comboReset = 1.1,
     stringCooldown = 1.0,  -- M1s lock out for about a second after the 4th hit
@@ -516,24 +566,27 @@ Brain.KITS = {
       { key = "b1", slot = 1, name = "Grave Maker",   cd = 16,   windup = 0.38, range = 7.5, lock = 1.3,
         unblockable = true, hitsRagdoll = true, melee = true, aoe = true, ext = true, otg = true, breakout = true },
       { key = "b2", slot = 2, name = "Blast Breaker", cd = 22,   windup = 0.20, range = 26,  lock = 1.3,
-        projectileSpeed = 110, ranged = true, hitsRagdoll = true, poke = true, fin = true },
+        projectileSpeed = 110, ranged = true, hitsRagdoll = true },
       { key = "b3", slot = 3, name = "Point Blank",   cd = 18.5, windup = 0.05, range = 18,  lock = 1.0,
         chargeSpeed = 55, breaksGuard = true, hitsRagdoll = true, melee = true, gap = true, gb = true, fin = true },
       { key = "b4", slot = 4, name = "Crossfire",     cd = 22,   windup = 0.0,  range = 8,   lock = 1.0,
         counter = true },
     },
     -- Awakening ("Unkillable"). The awakened hotbar isn't documented: verify in-game.
+    -- Awakening ("Unkillable"), with the axe out: the bar is Arsenal (the
+    -- weapon wheel) and the three axe moves. The pistol and sniper moves
+    -- (Phantom Frenzy, High Caliber, Intervention) need a weapon change the
+    -- AI doesn't make; a move whose tool isn't on the bar is never pressed.
     awakened = {
-      { key = "a1", slot = 1, name = "Sky High",       cd = 16, windup = 0.30, range = 7,  lock = 1.2, melee = true, ext = true },
-      { key = "a2", slot = 2, name = "Stay Put",       cd = 18, windup = 0.35, range = 10, lock = 1.2,
+      { key = "a1", slot = 1, name = "Arsenal",        cd = 0.25, windup = 0, range = 0, lock = 0.3, buff = true },
+      { key = "a2", slot = 2, name = "Sky High",       cd = 16, windup = 0.30, range = 7,  lock = 1.2, melee = true, ext = true,
+        breaksGuard = true },
+      { key = "a3", slot = 3, name = "Stay Put",       cd = 18, windup = 0.35, range = 10, lock = 1.2,
         melee = true, aoe = true, unblockable = true, ext = true },
-      { key = "a3", slot = 3, name = "Devastation",    cd = 27, windup = 0.45, range = 40, lock = 1.8,
+      { key = "a4", slot = 4, name = "Devastation",    cd = 27, windup = 0.45, range = 40, lock = 1.8,
         closeRange = 8, projectileSpeed = 140, poke = true, minRange = 10, noRoll = true, execute = true },
-      { key = "a4", slot = 4, name = "Phantom Frenzy", cd = 17, windup = 0.20, range = 14, lock = 1.5,
-        chargeSpeed = 60, unblockable = true, melee = true, iframes = true, gap = true, minRange = 0, noRoll = true },
     },
     awakenDuration = 50,
-    approach = { 3, 2 }, approachAwk = { 3, 4 },
     -- Combo routes. Steps: {"m1"} | {"wait", s} | {"dash", dir} | {"skill", slot, fallbackSlot...}
     --   | {"jump"} | {"slam"} (the M1 in the air after a jump: a downslam, goes through block)
     -- M1 steps that can't happen (ragdolled target, string cooldown) are skipped,
@@ -549,13 +602,12 @@ Brain.KITS = {
                    {"m1"}, {"m1"}, {"m1"}, {"skill", 3, 2} },
       -- Guard break: unblockable Grave Maker, dash catch, string, finisher.
       breaker  = { {"skill", 1}, {"wait", 0.3}, {"dash", "front"}, {"m1"}, {"m1"}, {"m1"}, {"skill", 3, 2} },
-      awakened = { {"m1"}, {"m1"}, {"m1"}, {"skill", 1, 2}, {"wait", 0.2}, {"skill", 4}, {"skill", 3} },
     },
   },
 
   -- The Strongest Hero (Saitama). Fast M1s, no ranged moves, no counter.
   StrongestHero = {
-    name = "The Strongest Hero", based = "Saitama", alias = "Bald Hero", awakenName = "Serious Mode",
+    name = "The Strongest Hero", based = "Saitama", alias = "Bald Hero", code = "Bald", awakenName = "Serious Mode",
     noAura = true, endsOnMove = true,   -- Serious Mode: no aura, over after one move
     m1Range = 5.0, m1Windup = 0.10, m1Interval = 0.30,
     moves = {
@@ -590,10 +642,10 @@ Brain.KITS = {
 
   -- Hero Hunter (Garou). Close-range grappler; the 4th M1 launches up (Twisted).
   HeroHunter = {
-    name = "Hero Hunter", based = "Garou", awakenName = "Rampage", twisted = true,
+    name = "Hero Hunter", based = "Garou", code = "Hunter", awakenName = "Rampage", twisted = true,
     m1Range = 5.5, m1Windup = 0.12, m1Interval = 0.32,
     moves = {
-      { name = "Flowing Water",           cd = 17, windup = 0.30, range = 10, lock = 1.6, melee = true, chargeSpeed = 50,
+      { name = "Flowing Water",           cd = 17, windup = 0.30, range = 10, lock = 1.6, melee = true, chargeSpeed = 50, breaksGuard = true,
         hitsRagdoll = true, armor = true, ext = true, gap = true, minRange = 6 },
       { name = "Lethal Whirlwind Stream", cd = 20, windup = 0.20, range = 8,  lock = 1.4, melee = true,
         hitsRagdoll = true, ext = true, otg = true, fin = true },
@@ -604,7 +656,7 @@ Brain.KITS = {
     awakened = {
       { name = "Water Stream Cutting Fist", alias = "Water Stream Rock Smashing", cd = 8.5, windup = 0.15, range = 7, lock = 1.4,
         melee = true, unblockable = true, hitsRagdoll = true, ext = true, otg = true },
-      { name = "The Final Hunt",            cd = 600, windup = 0.15, range = 8,  lock = 3,   melee = true, armor = true,
+      { name = "The Final Hunt",            cd = 600, windup = 0.15, range = 5,  lock = 3,   melee = true, armor = true,
         unblockable = true, fin = true, execute = true, closeRange = 8, oneUse = true },
       { name = "Rock Splitting Fist",       cd = 14,  windup = 0.20, range = 7,  lock = 1.4, melee = true, armor = true,
         gb = true, breakout = true, ext = true },
@@ -616,7 +668,7 @@ Brain.KITS = {
 
   -- Hero Hunter's Monster Form (picked from the star next to Hero Hunter).
   MonsterForm = {
-    name = "Hero Hunter (Monster Form)", based = "Monster Garou", alias = "Monster Form",
+    name = "Hero Hunter (Monster Form)", based = "Monster Garou", alias = "Monster Form", code = "Monster",
     awakenName = "Limit Breaker", twisted = true,
     m1Range = 5.5, m1Windup = 0.12, m1Interval = 0.32,
     moves = {
@@ -643,7 +695,7 @@ Brain.KITS = {
 
   -- Destructive Cyborg (Genos). Mid-range zoner; most moves are safe on block.
   DestructiveCyborg = {
-    name = "Destructive Cyborg", based = "Genos", awakenName = "Maximum Energy Output",
+    name = "Destructive Cyborg", based = "Genos", code = "Cyborg", awakenName = "Maximum Energy Output",
     m1Range = 5.5, m1Windup = 0.13, m1Interval = 0.36,
     moves = {
       { name = "Machine Gun Blows", cd = 15,   windup = 0.15, range = 7,  lock = 1.5, melee = true, hitsRagdoll = true,
@@ -668,7 +720,7 @@ Brain.KITS = {
 
   -- Deadly Ninja (Speed-o'-Sound Sonic). Hit and run; about 1 s wind-up on most moves.
   DeadlyNinja = {
-    name = "Deadly Ninja", based = "Speed-o'-Sound Sonic", awakenName = "Can You Even See Me?",
+    name = "Deadly Ninja", based = "Speed-o'-Sound Sonic", code = "Ninja", awakenName = "Can You Even See Me?",
     m1Range = 6.0, m1Windup = 0.15, m1Interval = 0.34,
     moves = {
       { name = "Flash Strike",       cd = 17.5, windup = 0.9, range = 25, lock = 1.4, chargeSpeed = 70,
@@ -691,7 +743,7 @@ Brain.KITS = {
 
   -- Brutal Demon (Metal Bat). Slowest M1s; the 4th M1 is already a (blockable) slam.
   BrutalDemon = {
-    name = "Brutal Demon", based = "Metal Bat", awakenName = "Pumped Up", noSlam = true,
+    name = "Brutal Demon", based = "Metal Bat", code = "Batter", awakenName = "Pumped Up", noSlam = true,
     m1Range = 6.5, m1Windup = 0.13, m1Interval = 0.42,
     moves = {
       { name = "Homerun",    cd = 17.7, windup = 0.25, range = 7,  lock = 1.4, melee = true, unblockable = true,
@@ -716,7 +768,7 @@ Brain.KITS = {
 
   -- Blade Master (Atomic Samurai). Slow M1 startup, a counter in the base kit.
   BladeMaster = {
-    name = "Blade Master", based = "Atomic Samurai", awakenName = "Scorching Blade",
+    name = "Blade Master", based = "Atomic Samurai", code = "Blade", awakenName = "Scorching Blade",
     m1Range = 6.5, m1Windup = 0.16, m1Interval = 0.36,
     moves = {
       { name = "Quick Slice",          cd = 20,   windup = 0.20, range = 9,  lock = 1.5, melee = true, hitsRagdoll = true,
@@ -741,7 +793,7 @@ Brain.KITS = {
 
   -- Wild Psychic (Tatsumaki). Fastest M1 startup; ranged pulls and a tornado.
   WildPsychic = {
-    name = "Wild Psychic", based = "Tatsumaki", awakenName = "Berserk",
+    name = "Wild Psychic", based = "Tatsumaki", code = "Esper", awakenName = "Berserk",
     m1Range = 5.5, m1Windup = 0.09, m1Interval = 0.30,
     moves = {
       { name = "Crushing Pull",  cd = 22, windup = 0.30, range = 30, lock = 1.4, ranged = true, hitsRagdoll = true,
@@ -767,7 +819,7 @@ Brain.KITS = {
 
   -- Martial Artist (Suiryu). Neutral-game specialist, short range.
   MartialArtist = {
-    name = "Martial Artist", based = "Suiryu", awakenName = "Dragon's Descent",
+    name = "Martial Artist", based = "Suiryu", code = "Purple", awakenName = "Dragon's Descent",
     m1Range = 5.5, m1Windup = 0.12, m1Interval = 0.32,
     moves = {
       { name = "Bullet Barrage", cd = 20, windup = 0.20, range = 7,  lock = 1.6, melee = true, hitsRagdoll = true,
@@ -793,7 +845,7 @@ Brain.KITS = {
 
   -- Tech Prodigy (Child Emperor). Zoning; the final M1 launches up (Twisted).
   TechProdigy = {
-    name = "Tech Prodigy", based = "Child Emperor", awakenName = "Iron Giant", twisted = true,
+    name = "Tech Prodigy", based = "Child Emperor", code = "Tech", awakenName = "Iron Giant", twisted = true,
     m1Range = 5.5, m1Windup = 0.14, m1Interval = 0.32,
     moves = {
       { name = "Weboom",        cd = 18.3, windup = 0.25, range = 40, lock = 1.0, projectileSpeed = 40, ranged = true,
@@ -820,7 +872,7 @@ Brain.KITS = {
 
   -- KJ (KJ's Final Ride). Fastest M1s; 32% wall combo.
   KJ = {
-    name = "KJ", based = "KJ's Final Ride", awakenName = "20 Series", noAura = true, endsOnMove = true,
+    name = "KJ", based = "KJ's Final Ride", awakenName = "20 Series", noAura = true,
     m1Range = 5.5, m1Windup = 0.08, m1Interval = 0.28,
     moves = {
       { name = "Ravage",          cd = 17.5, windup = 0.20, range = 7,  lock = 1.8, melee = true, unblockable = true,
@@ -847,7 +899,7 @@ Brain.KITS = {
   -- Sorcerer (Satoru Gojo). Private servers only; no awakening. Infinity is a
   -- toggle: it's switched on once per life and left on.
   Sorcerer = {
-    name = "Sorcerer", based = "Satoru Gojo", noAwakening = true,
+    name = "Sorcerer", based = "Satoru Gojo", code = "Gojo", noAwakening = true,
     m1Range = 5.0, m1Windup = 0.10, m1Interval = 0.34,
     moves = {
       { name = "Infinity", cd = 1,  windup = 0.1, range = 0,  lock = 0.4, buff = true },
@@ -866,6 +918,159 @@ Brain.ENEMY_CD = { dash = 4.5, side = 2.0, evasive = 20, counter = 15, skill = 8
 
 -- Actions that hurt.
 local ATTACK = { m1 = true, skill = true, ranged = true, ult = true, grab = true, beam = true }
+
+-- TIMING AND DAMAGE (3.5), from the TSB wiki's Basic Combat, Techniques and
+-- character pages. Lines marked "est" hold a number the wiki doesn't give
+-- (it rarely gives frame data): an estimate, chosen on the cautious side.
+-- Seconds, and damage in % of a 100-health bar.
+Brain.TIMING = {
+  m1Stun = 0.45,      -- est: a landed M1 holds them about this long (strings link at every swing rate)
+  m1StunThird = 0.6,  -- est: the 3rd M1 holds a little longer (community)
+  moveStun = 0.6,     -- est: a move with no figure of its own
+  dashStun = 0.45,    -- est: the forward dash's hit starts a combo like an M1
+  ragdoll = 2.0,      -- wiki: a ragdolled player can't act for 2 s (a ragdoll cancel ends it early)
+  getUp = 0.5,        -- wiki: stun immunity after standing up (a forward dash goes through it)
+  noBlock = 0.2,      -- wiki: no blocking for about 0.2 s after one's own M1
+  m1Dmg = 3.5,        -- wiki: a string is 3 + 3 + 4 + 4
+  dashDmg = 4.0,      -- wiki: the forward dash's hit (5.3 point-blank, where it knocks back instead)
+}
+-- Per-move figures by kit and move name:
+--   dmg     damage landing on a standing target     dmgBlocked  when they guard it
+--   leaves  "stun" (standing, can't act), "launch", "ragdoll", "knockback"
+--   stunT   seconds from its last hit until they can act again
+--   far     true when a follow-up has to walk or dash back in first
+--   startup seconds from the press until it can hit   endlag  when it misses
+--   anim    how long the whole move runs when it lands (the length of the
+--           wiki's clip of it: an upper bound). The AI is inside its own
+--           move for that long and so are they.
+Brain.MOVE_DATA = {
+  UndyingHero = {
+    ["Grave Maker"] = { dmg = 14.5, dmgBlocked = 14.5, leaves = "launch", stunT = 2, startup = 0.4, endlag = 0.9, anim = 5.36 },  -- est: startup endlag
+    ["Blast Breaker"] = { dmg = 12.1, dmgBlocked = 2, leaves = "knockback", stunT = 0.6, far = true, startup = 0.25, endlag = 0.8, anim = 2 },  -- est: stunT startup endlag
+    ["Point Blank"] = { dmg = 21, dmgBlocked = 5, leaves = "ragdoll", stunT = 2, far = true, startup = 0.3, endlag = 0.9, anim = 4.66 },  -- est: startup endlag
+    ["Crossfire"] = { dmg = 21, leaves = "ragdoll", stunT = 2, far = true, startup = 0, endlag = 1, anim = 5.2 },  -- est: endlag
+    ["Sky High"] = { dmg = 33, leaves = "ragdoll", stunT = 2, startup = 0.8, endlag = 1, anim = 9.07 },  -- est: startup endlag
+    ["Stay Put"] = { dmg = 25, leaves = "stun", stunT = 8, startup = 0.7, endlag = 1, anim = 8.95 },  -- est: startup endlag
+    ["Devastation"] = { dmg = 100, leaves = "ragdoll", stunT = 2, far = true, startup = 1.5, endlag = 1, anim = 14.4, dmgFar = 35 },  -- est: startup endlag
+    ["Phantom Frenzy"] = { dmg = 41, dmgBlocked = 41, leaves = "ragdoll", stunT = 2, far = true, startup = 0.3, endlag = 0.8, anim = 4.47 },  -- est: startup endlag
+  },
+  StrongestHero = {
+    ["Normal Punch"] = { dmg = 31, dmgBlocked = 31, leaves = "knockback", stunT = 2.5, far = true, startup = 0.6, endlag = 0.6, anim = 3.28 },  -- est: stunT startup endlag
+    ["Consecutive Punches"] = { dmg = 14.5, dmgBlocked = 0, leaves = "stun", stunT = 0.35, startup = 0.15, endlag = 0.6, anim = 2.64 },  -- est: dmgBlocked stunT startup endlag
+    ["Shove"] = { dmg = 6.9, dmgBlocked = 6.9, leaves = "knockback", stunT = 1, far = true, startup = 0.2, endlag = 0.3, anim = 2.88 },  -- est: stunT startup endlag
+    ["Uppercut"] = { dmg = 15, dmgBlocked = 15, leaves = "launch", stunT = 2, far = true, startup = 0.4, endlag = 0.5, anim = 3.36 },  -- est: stunT startup endlag
+    ["Death Counter"] = { dmg = 100, leaves = "none", stunT = 0, startup = 0, endlag = 0, anim = 10 },
+    ["Table Flip"] = { dmg = 100, dmgBlocked = 21, leaves = "ragdoll", stunT = 2, far = true, startup = 0, endlag = 0, anim = 8.5 },
+    ["Serious Punch"] = { dmg = 70, dmgBlocked = 11, leaves = "knockback", stunT = 2.5, far = true, startup = 1.5, endlag = 0, anim = 9.5 },  -- est: stunT
+    ["Omni-Directional Punch"] = { dmg = 100, leaves = "ragdoll", stunT = 2, far = true, startup = 0.4, endlag = 0.5, anim = 19.5 },  -- est: startup endlag
+  },
+  HeroHunter = {
+    ["Flowing Water"] = { dmg = 24.5, dmgBlocked = 24.5, leaves = "ragdoll", stunT = 2, far = true, startup = 0.35, endlag = 0.3, anim = 3.63 },  -- est: startup endlag
+    ["Lethal Whirlwind Stream"] = { dmg = 18.5, dmgBlocked = 0, leaves = "launch", stunT = 2, startup = 0.25, endlag = 0.3, anim = 4.36 },  -- est: dmgBlocked startup endlag
+    ["Hunter's Grasp"] = { dmg = 8.3, dmgBlocked = 8.3, leaves = "ragdoll", stunT = 2, far = true, startup = 0.3, endlag = 0.8, anim = 3.06 },  -- est: startup endlag
+    ["Prey's Peril"] = { dmg = 21, leaves = "launch", stunT = 2, far = true, startup = 0, endlag = 1, anim = 4.95 },  -- est: endlag
+    ["Water Stream Cutting Fist"] = { dmg = 26.3, dmgBlocked = 26.3, leaves = "ragdoll", stunT = 1, startup = 0.15, endlag = 0.5, anim = 3.54 },  -- est: startup endlag
+    ["The Final Hunt"] = { dmg = 69, leaves = "launch", stunT = 2.5, far = true, startup = 0.15, endlag = 1, anim = 4.38 },  -- est: stunT startup endlag
+    ["Rock Splitting Fist"] = { dmg = 37.8, leaves = "launch", stunT = 2, far = true, startup = 0.3, endlag = 0.5, anim = 3.24 },  -- est: startup endlag
+    ["Crushed Rock"] = { dmg = 27, dmgBlocked = 27, leaves = "ragdoll", stunT = 2, startup = 0.45, endlag = 1.2, anim = 4.7 },  -- est: startup endlag
+  },
+  MonsterForm = {
+    ["Doom Dive"] = { dmg = 12.6, dmgBlocked = 12.6, leaves = "ragdoll", stunT = 2, startup = 0.9, endlag = 0.6, anim = 4.67 },  -- est: startup endlag
+    ["Crowd Buster"] = { dmg = 18, dmgBlocked = 6, leaves = "ragdoll", stunT = 2, startup = 0.45, endlag = 0.4, anim = 7.21 },  -- est: startup endlag
+    ["Hammer Heel"] = { dmg = 9, dmgBlocked = 9, leaves = "knockback", stunT = 1.5, far = true, startup = 0.5, endlag = 0.1, anim = 3.27 },  -- est: stunT startup
+    ["Binding Cloth"] = { dmg = 13, dmgBlocked = 0, leaves = "ragdoll", stunT = 2, startup = 0.25, endlag = 0.7, anim = 5.07 },  -- est: dmgBlocked startup endlag
+    ["Hunter's Mark"] = { dmg = 47, leaves = "knockback", stunT = 2, far = true, startup = 0.25, endlag = 0.6, anim = 10.86 },  -- est: stunT startup endlag
+    ["Great Fajin"] = { dmg = 25, leaves = "ragdoll", stunT = 2, far = true, startup = 0.6, endlag = 0.8, anim = 6 },  -- est: stunT startup endlag
+    ["God Slayer"] = { dmg = 53, leaves = "ragdoll", stunT = 2, far = true, startup = 0.5, endlag = 0.8, anim = 24 },  -- est: stunT startup endlag
+    ["Sky Ripping Fist"] = { dmg = 49.7, leaves = "knockback", stunT = 2, far = true, startup = 0.5, endlag = 0.8, anim = 15.07 },  -- est: stunT startup endlag
+  },
+  DestructiveCyborg = {
+    ["Machine Gun Blows"] = { dmg = 20.8, dmgBlocked = 0, leaves = "launch", stunT = 2, startup = 0.15, endlag = 1, anim = 2.7 },  -- est: dmgBlocked startup endlag
+    ["Ignition Burst"] = { dmg = 14, dmgBlocked = 13.6, leaves = "ragdoll", stunT = 2, far = true, startup = 0.35, endlag = 0.3, anim = 3.65 },  -- est: startup endlag
+    ["Blitz Shot"] = { dmg = 15, dmgBlocked = 5.3, leaves = "ragdoll", stunT = 2, far = true, startup = 0.4, endlag = 0.2, anim = 2.64 },  -- est: startup endlag
+    ["Jet Dive"] = { dmg = 20, dmgBlocked = 5, leaves = "ragdoll", stunT = 2, startup = 0.7, endlag = 0.3, anim = 3.3 },  -- est: startup endlag
+    ["Thunder Kick"] = { dmg = 41, leaves = "ragdoll", stunT = 2, far = true, startup = 0.3, endlag = 0.8, anim = 5.92 },  -- est: startup endlag
+    ["Speedblitz Dropkick"] = { dmg = 49, leaves = "ragdoll", stunT = 2, startup = 0.4, endlag = 1, anim = 5.36 },  -- est: startup endlag
+    ["Flamewave Cannon"] = { dmg = 35, leaves = "knockback", stunT = 2, far = true, startup = 0.5, endlag = 0.8, anim = 5.68 },  -- est: stunT startup endlag
+    ["Incinerate"] = { dmg = 30, leaves = "knockback", stunT = 1.5, far = true, startup = 0.8, endlag = 1, anim = 11.92 },  -- est: stunT startup endlag
+  },
+  DeadlyNinja = {
+    ["Flash Strike"] = { dmg = 15, dmgBlocked = 0, leaves = "stun", stunT = 0.4, startup = 1, endlag = 0.3, anim = 1.65 },  -- est: dmgBlocked stunT endlag
+    ["Whirlwind Kick"] = { dmg = 12, dmgBlocked = 12, leaves = "ragdoll", stunT = 1.5, startup = 0.4, endlag = 0.6, anim = 2.41 },  -- est: stunT endlag
+    ["Scatter"] = { dmg = 17, leaves = "knockback", stunT = 0.8, startup = 1, endlag = 0.3, anim = 2.75 },  -- est: stunT endlag
+    ["Explosive Shuriken"] = { dmg = 15, dmgBlocked = 10, leaves = "ragdoll", stunT = 2, far = true, startup = 1, endlag = 0.4, anim = 1.92 },  -- est: endlag
+    ["Twinblade Rush"] = { dmg = 40, leaves = "knockback", stunT = 2, far = true, startup = 0.1, endlag = 0.8, anim = 6.84 },  -- est: stunT startup endlag
+    ["Straight On"] = { dmg = 30, leaves = "knockback", stunT = 1.5, far = true, startup = 0.5, endlag = 1, anim = 6.18 },  -- est: stunT startup endlag
+    ["Carnage"] = { dmg = 17.8, leaves = "ragdoll", stunT = 2, far = true, startup = 0.5, endlag = 0.6, anim = 2.76 },  -- est: startup endlag
+    ["Fourfold Flashstrike"] = { dmg = 35, dmgBlocked = 20, leaves = "stun", stunT = 1, startup = 0.6, endlag = 1.2, anim = 3.57 },  -- est: stunT startup endlag
+  },
+  BrutalDemon = {
+    ["Homerun"] = { dmg = 15, dmgBlocked = 15, leaves = "launch", stunT = 2, far = true, startup = 0.3, endlag = 1.2, anim = 3.01 },  -- est: startup endlag
+    ["Beatdown"] = { dmg = 16.3, dmgBlocked = 0, leaves = "ragdoll", stunT = 2, startup = 0.15, endlag = 1, anim = 3.41 },  -- est: dmgBlocked startup endlag
+    ["Grand Slam"] = { dmg = 17, dmgBlocked = 17, leaves = "ragdoll", stunT = 2, far = true, startup = 0.7, endlag = 0.5, anim = 3.28 },  -- est: startup endlag
+    ["Foul Ball"] = { dmg = 15, leaves = "knockback", stunT = 1.2, far = true, startup = 0.5, endlag = 1.3, anim = 4 },  -- est: stunT startup endlag
+    ["Savage Tornado"] = { dmg = 23.5, dmgBlocked = 23.5, leaves = "ragdoll", stunT = 2, far = true, startup = 0.6, endlag = 0.8, anim = 7.68 },  -- est: startup endlag
+    ["Brutal Beatdown"] = { dmg = 50, dmgBlocked = 50, leaves = "ragdoll", stunT = 2, startup = 0.6, endlag = 0.8, anim = 12.64 },  -- est: startup endlag
+    ["Strength Difference"] = { dmg = 65, dmgBlocked = 43, leaves = "knockback", stunT = 2.5, far = true, startup = 0.4, endlag = 1 },  -- est: stunT startup endlag
+    ["Death Blow"] = { dmg = 125, leaves = "none", stunT = 0, startup = 0, endlag = 0 },
+  },
+  BladeMaster = {
+    ["Quick Slice"] = { dmg = 18.3, dmgBlocked = 0, leaves = "stun", stunT = 0.4, far = true, startup = 0.35, endlag = 1, anim = 2.91 },  -- est: dmgBlocked stunT far startup endlag
+    ["Atmos Cleave"] = { dmg = 18.3, leaves = "ragdoll", stunT = 2, startup = 0.6, endlag = 0.1, anim = 4.01 },  -- est: startup
+    ["Pinpoint Cut"] = { dmg = 15, dmgBlocked = 5, leaves = "launch", stunT = 2, far = true, startup = 0.3, endlag = 0.7, anim = 3.61 },  -- est: dmgBlocked startup endlag
+    ["Split Second Counter"] = { dmg = 10, leaves = "stun", stunT = 1, startup = 0, endlag = 1, anim = 3.06 },  -- est: stunT endlag
+    ["Sunset"] = { dmg = 63, dmgBlocked = 63, leaves = "ragdoll", stunT = 2, far = true, startup = 0.5, endlag = 0.8, anim = 7 },  -- est: startup endlag
+    ["Solar Cleave"] = { dmg = 29, dmgBlocked = 29, leaves = "ragdoll", stunT = 2, startup = 0.3, endlag = 0.6, anim = 3.8 },  -- est: startup endlag
+    ["Sunrise"] = { dmg = 47, dmgBlocked = 47, leaves = "knockback", stunT = 2, far = true, startup = 0.5, endlag = 0.8, anim = 6.5 },  -- est: stunT startup endlag
+    ["Atomic Slash"] = { dmg = 100, leaves = "ragdoll", stunT = 2, far = true, startup = 1, endlag = 1 },  -- est: startup endlag
+  },
+  WildPsychic = {
+    ["Crushing Pull"] = { dmg = 13, dmgBlocked = 0, leaves = "ragdoll", stunT = 2, startup = 0.35, endlag = 0.9, anim = 2.81 },  -- est: dmgBlocked startup endlag
+    ["Windstorm Fury"] = { dmg = 7.9, dmgBlocked = 4.7, leaves = "ragdoll", stunT = 2.5, startup = 0.5, endlag = 0.1, anim = 4.06 },  -- est: stunT startup
+    ["Stone Coffin"] = { dmg = 11.7, dmgBlocked = 3, leaves = "knockback", stunT = 2, startup = 0.45, endlag = 0.3, anim = 3.19 },  -- est: stunT startup endlag
+    ["Expulsive Push"] = { dmg = 12.5, dmgBlocked = 12.5, leaves = "launch", stunT = 2, far = true, startup = 0.6, endlag = 1, anim = 3 },  -- est: startup endlag
+    ["Cosmic Strike"] = { dmg = 52.3, leaves = "ragdoll", stunT = 2, far = true, startup = 0.4, endlag = 0.8 },  -- est: startup endlag
+    ["Psychic Ricochet"] = { dmg = 40.5, dmgBlocked = 40.5, leaves = "ragdoll", stunT = 2, startup = 0.3, endlag = 0.8, anim = 8.5 },  -- est: startup endlag
+    ["Terrible Tornado"] = { dmg = 94.7, dmgBlocked = 0, leaves = "ragdoll", stunT = 2, startup = 0.5, endlag = 1 },  -- est: dmgBlocked startup endlag
+    ["Sky Snatcher"] = { dmg = 27, dmgBlocked = 27, leaves = "ragdoll", stunT = 2, far = true, startup = 0.4, endlag = 0.8 },  -- est: startup endlag
+  },
+  MartialArtist = {
+    ["Bullet Barrage"] = { dmg = 15.1, dmgBlocked = 0, leaves = "knockback", stunT = 1.2, startup = 0.2, endlag = 1, anim = 5.21 },  -- est: dmgBlocked stunT startup endlag
+    ["Vanishing Kick"] = { dmg = 7.5, dmgBlocked = 7.5, leaves = "knockback", stunT = 1, far = true, startup = 0.25, endlag = 0.6, anim = 3.15 },  -- est: stunT startup endlag
+    ["Whirlwind Drop"] = { dmg = 12, dmgBlocked = 12, leaves = "ragdoll", stunT = 2, startup = 0.5, endlag = 0.3, anim = 3.45 },  -- est: startup endlag
+    ["Head First"] = { dmg = 17.5, dmgBlocked = 1, leaves = "ragdoll", stunT = 2, startup = 0.25, endlag = 0.7, anim = 6.3 },  -- est: startup endlag
+    ["Grand Fissure"] = { dmg = 50, dmgBlocked = 50, leaves = "launch", stunT = 2, startup = 0.5, endlag = 0.8, anim = 3.75 },  -- est: startup endlag
+    ["Twin Fangs"] = { dmg = 40, dmgBlocked = 40, leaves = "ragdoll", stunT = 2, startup = 0.3, endlag = 0.8, anim = 7.04 },  -- est: startup endlag
+    ["Earth Splitting Strike"] = { dmg = 61, leaves = "knockback", stunT = 2, far = true, startup = 0.5, endlag = 1, anim = 13.7 },  -- est: stunT startup endlag
+    ["Last Breath"] = { dmg = 85, leaves = "ragdoll", stunT = 2, far = true, startup = 2, endlag = 1, anim = 17.6 },  -- est: startup endlag
+  },
+  TechProdigy = {
+    ["Weboom"] = { dmg = 16.5, dmgBlocked = 8.6, leaves = "ragdoll", stunT = 2, far = true, startup = 0.8, endlag = 0.4, anim = 5.34 },  -- est: startup endlag
+    ["Plasma Cannon"] = { dmg = 10.1, dmgBlocked = 10.1, leaves = "knockback", stunT = 1.2, far = true, startup = 0.6, endlag = 0.5, anim = 3.27 },  -- est: stunT startup endlag
+    ["Trinity Tear"] = { dmg = 20, dmgBlocked = 15, leaves = "launch", stunT = 2, startup = 0.35, endlag = 0.9, anim = 5.61 },  -- est: dmgBlocked startup endlag
+    ["Twin Burst"] = { dmg = 15.6, dmgBlocked = 7.1, leaves = "ragdoll", stunT = 2, far = true, startup = 0.2, endlag = 0.4, anim = 3.81 },  -- est: startup endlag
+    ["Photon Edge"] = { dmg = 51.5, leaves = "ragdoll", stunT = 2, far = true, startup = 0.4, endlag = 0.8, anim = 10.26 },  -- est: startup endlag
+    ["Photon Dive"] = { dmg = 65, leaves = "ragdoll", stunT = 2, startup = 1, endlag = 0.8, anim = 8.05 },  -- est: startup endlag
+    ["Conquest"] = { dmg = 100, dmgBlocked = 25.5, leaves = "ragdoll", stunT = 2, far = true, startup = 0.5, endlag = 1, anim = 35.2 },  -- est: startup endlag
+    ["Missiles"] = { dmg = 35, dmgBlocked = 35, leaves = "ragdoll", stunT = 1.5, startup = 1, endlag = 0.8, anim = 5 },  -- est: stunT startup endlag
+  },
+  KJ = {
+    ["Ravage"] = { dmg = 25.5, dmgBlocked = 25.5, leaves = "knockback", stunT = 2, far = true, startup = 0.35, endlag = 0.6, anim = 8.68 },  -- est: stunT startup endlag
+    ["Swift Sweep"] = { dmg = 13.9, dmgBlocked = 13.9, leaves = "knockback", stunT = 1.5, far = true, startup = 0.25, endlag = 0.5, anim = 2.18 },  -- est: stunT startup endlag
+    ["Collateral Ruin"] = { dmg = 15, dmgBlocked = 15, leaves = "launch", stunT = 2, far = true, startup = 0.3, endlag = 0.1, anim = 4.05 },  -- est: startup
+    ["Spiraling Storm"] = { dmg = 15, leaves = "knockback", stunT = 2, far = true, startup = 0, endlag = 1, anim = 4.64 },  -- est: stunT endlag
+    ["Stoic Bomb"] = { dmg = 25, leaves = "ragdoll", stunT = 2, far = true, startup = 1, endlag = 0.5, anim = 6 },  -- est: startup
+    ["20-20-20 Dropkick"] = { dmg = 100, leaves = "none", stunT = 0, startup = 0.3, endlag = 0.8 },  -- est: startup endlag
+    ["Five Seasons"] = { dmg = 100, leaves = "none", stunT = 0, startup = 1.5, endlag = 0.5, anim = 19.2 },  -- est: startup endlag
+    ["Unlimited Flex Works"] = { dmg = 100, leaves = "none", stunT = 0, startup = 0, endlag = 0.5 },  -- est: endlag
+  },
+  Sorcerer = {
+    ["Infinity"] = { dmg = 0, leaves = "none", stunT = 0, startup = 0.1, endlag = 0 },  -- est: startup
+    ["Repulse"] = { dmg = 100, dmgBlocked = 100, leaves = "none", stunT = 0, startup = 0.3, endlag = 0.5 },  -- est: startup endlag
+    ["Erase"] = { dmg = 100, dmgBlocked = 100, leaves = "none", stunT = 0, startup = 0.8, endlag = 0.8 },  -- est: startup endlag
+    ["Attract"] = { dmg = 100, dmgBlocked = 100, leaves = "none", stunT = 0, startup = 0.5, endlag = 0.8 },  -- est: startup endlag
+  },
+}
 
 -- Tactics the bandit chooses between (per opponent class).
 Brain.TACTICS = {
@@ -1005,72 +1210,271 @@ Brain.NN = NN
 local NET_BASE, NET_CROWD, NET_OUT = 10, 4, 4      -- numbers per look at a player, about the crowd, and predictions
 
 --------------------------------------------------------------------------------
--- FIGHTING STYLES: how each character is played. The combos are the sample
--- combos from the TSB wiki's Combos page and the character techs the
--- community uses, written in a short notation:
---   m   an M1                  u   mini uppercut (the 4th M1 with jump held)
---   J S true downslam: the 3rd M1 with a jump on it, then the slam in the air
---   s2  move 2 (s2,3 = move 2, or move 3 if 2 is cooling down)
---   d   forward dash           ds  side dash        w0.3  wait 0.3 s
--- A move that is on cooldown is skipped and the route carries on.
---   combo    the full combo, used when their evasive is down (they can't escape it)
---   bnb      the short safe string used the rest of the time
+-- FIGHTING STYLES: how each character is played (3.5: researched again from
+-- the TSB wiki and community guides, and written with no jump-timed tech:
+-- no downslam and no mini uppercut, their timing didn't hold up in the live
+-- game). A style is a set of OPTIONS the AI leans towards, not a script: in
+-- the close fight it chooses each punch and move itself (Brain:_choose), and
+-- the moves these strings name only get a head start in that choice.
+--   m    an M1               sN  move N (sN,M = move N, or M if N is cooling down)
+--   d    forward dash        ds  side dash        wX  wait X seconds
+--   bnb      the main string; the punches before its first move say how many
+--            punches should land before a move is chosen
 --   dash     what follows a forward dash that landed
---   approach moves tried on the way in, in order (shots from range, gap closers)
+--   combo    the longer string (their evasive is down, or they defend badly)
+--   options  two to four alternative strings, most reliable first
+--   guard    moves that go through or round a raised guard, best first
+--   approach { move, from, to }: moves worth throwing on the way in, each only
+--            between those distances (where it actually lands on a moving player)
+--   space    moves that push them off, for when the AI is hurt
 --   crowd    the move for two or more enemies in reach
+--   links    moves that connect straight from an M1's stun, most reliable first
+--   down     moves to throw at a body that is knocked down or launched, best first
+--   awk / awkApproach / awkNote   the same for the awakening, and how it is played
 --------------------------------------------------------------------------------
 Brain.STYLES = {
-  UndyingHero = { desc = "Brawler with a gun: dash in, downslam into Grave Maker, Point Blank to close, Crossfire on their swing",
-    bnb = "m m J S s1", bnbLabel = "downslam into Grave Maker",
-    dash = "m m J S s1", crowd = 1 },
-  StrongestHero = { desc = "Pure brawler: in their face, Shove and Normal Punch go through a guard",
-    combo = "m m m s2 s3 ds s4 m m m u s1", label = "Consecutive Punches, Shove, Uppercut, Normal Punch",
-    bnb = "m m s2 m s1,4", bnbLabel = "Consecutive Punches into Normal Punch",
-    dash = "m m m s2 s3", approach = {} },
-  HeroHunter = { desc = "Rushdown: mini uppercut into Flowing Water, side dash, Lethal Whirlwind Stream (Kyoto); Prey's Peril on their swing",
-    combo = "m m m u s1 s3 m ds m m m u s2 m m J S", label = "uppercut, Flowing Water, Hunter's Grasp, Whirlwind Stream",
-    bnb = "m m m u s1 ds s2", bnbLabel = "Kyoto: Flowing Water, side dash, Whirlwind Stream",
-    dash = "m m m u s1 ds s2", approach = { 1 } },
-  MonsterForm = { desc = "Bully: downslam, Hammer Heel on the ground, Crowd Buster and Binding Cloth to keep them down",
-    combo = "m m J S s3 s2 s4 m m J S s1 ds d m m m s3", label = "downslam, Hammer Heel, Crowd Buster, Binding Cloth, Doom Dive",
-    bnb = "m m J S s3", bnbLabel = "downslam into Hammer Heel",
-    dash = "m m J S s3 s2", approach = { 2, 1 }, crowd = 2 },
-  DestructiveCyborg = { desc = "Hybrid: Blitz Shot from range, then Machine Gun Blows into Ignition Burst and Jet Dive",
-    combo = "m m m s1 s2 s3 s4", label = "Machine Gun Blows, Ignition Burst, Blitz Shot, Jet Dive",
+  -- Route notation: m = one M1; sN = move N (sN,M = move N, or M if N is cooling down);
+  -- d = forward dash; ds = side dash (sideways, away from the line to them);
+  -- wX = wait X seconds after the step before it has finished. No jumps anywhere.
+  -- bnb/dash/combo are named picks out of the same pool as options: every string is
+  -- one OPTION, ordered in options from the most to the least reliable.
+  -- approach / awkApproach entries are { slot, minDistance, maxDistance } in studs.
+  -- Two extra fields, because a string cannot say them: links = base moves that connect straight from an
+  -- M1's stun (most reliable first); down = base moves to throw at a body that is already knocked down or
+  -- launched (best first). A move written after FOUR m's is a follow-up to that knockdown, not a stun link.
+
+  -- 1 Grave Maker, 2 Blast Breaker, 3 Point Blank, 4 Crossfire (counter: never in a route)
+  -- awakened (axe out): 1 Arsenal (the weapon wheel: never pressed), 2 Sky High, 3 Stay Put, 4 Devastation
+  UndyingHero = {
+    desc = "Axe and guns: forward dash in, two punches, Grave Maker, Point Blank on the launched body; Blast Breaker only up close to shove them off, Crossfire on their swing",
+    bnb = "m m s1 s3", bnbLabel = "two punches, Grave Maker, Point Blank",
+    dash = "m m s1 s3",
+    combo = "m m s1 s3 d m m m s2", label = "Grave Maker, Point Blank, dash back in, three punches, Blast Breaker",
+    options = { "m m s1", "m m s1 s3", "m m m s3", "m m m s2 d" },
+    links = { 1, 3, 2 }, down = { 3, 1, 2 },
+    guard = { 1, 3 },
+    approach = { { 3, 7, 14 } },
+    space = { 2, 3 },
+    crowd = 1,
+    awk = "m m m s3 s4,2", awkLabel = "Stay Put stun, then Devastation point-blank (Sky High if it is cooling down)",
+    awkApproach = {},
+    awkNote = "Unkillable (50 s, axe out): punch into Stay Put, its 8 s dizzy stun makes Devastation point-blank a sure kill; Sky High is the armor-breaking fallback, and a full bar is worth holding because awakening while dead revives you",
+  },
+
+  -- 1 Normal Punch, 2 Consecutive Punches, 3 Shove, 4 Uppercut
+  -- awakened: 1 Death Counter (counter: never in a route), 2 Table Flip, 3 Serious Punch, 4 Omni-Directional Punch
+  StrongestHero = {
+    desc = "Brawler with no range: dash in, two punches, Consecutive Punches, one more punch, Normal Punch (59% they cannot escape); Shove and Uppercut go through a guard",
+    bnb = "m m s2 m s1", bnbLabel = "Consecutive Punches, one punch, Normal Punch",
+    dash = "m m s2 m s1",
+    combo = "m m s2 m s4 s1", label = "Consecutive Punches, Uppercut, Normal Punch in the air",
+    options = { "m m s2 m s1", "m m m s3", "m m m s4 s1", "m m s2 m s4 s1" },
+    links = { 2, 3, 4, 1 }, down = { 2, 4, 3 },
+    guard = { 3, 4, 1 },
+    approach = {},
+    space = { 3 },
+    crowd = nil,
+    awk = "m m m s2,4,3", awkLabel = "three punches into Table Flip",
+    awkApproach = {},
+    awkNote = "Serious Mode lasts until its one move is used and never heals, so walk them down with punches and spend the move as three punches into Table Flip (its push is instant, a stunned opponent cannot block it, and it kills the nearest one); Death Counter instead when they are the one swinging",
+  },
+
+  -- 1 Flowing Water, 2 Lethal Whirlwind Stream, 3 Hunter's Grasp, 4 Prey's Peril (counter: never in a route)
+  -- awakened: 1 Water Stream Cutting Fist, 2 The Final Hunt, 3 Rock Splitting Fist, 4 Crushed Rock
+  HeroHunter = {
+    desc = "Grappler: punches into Flowing Water, step in for Hunter's Grasp on the downed body, dash back in for Lethal Whirlwind Stream; Prey's Peril on their swing",
+    bnb = "m m m s1 w0.3 s3", bnbLabel = "Flowing Water, step in, Hunter's Grasp",
+    dash = "m m s1 w0.3 s3",
+    combo = "m m m s1 w0.3 s3 d m m m s2", label = "Flowing Water, Hunter's Grasp, dash back in, Lethal Whirlwind Stream",
+    options = { "m m m s1", "m m m s1 w0.3 s3", "m m m s3", "m m m s2 w0.4 s1" },
+    links = { 1, 3, 2 }, down = { 3, 2, 1 },
+    guard = { 3, 1 },
+    approach = { { 1, 7, 11 } },
+    space = { 3, 1 },
+    crowd = 1,
+    awk = "m m m s1 s2,4", awkLabel = "Water Stream Cutting Fist into The Final Hunt (Crushed Rock once it is spent)",
+    awkApproach = { { 4, 7, 15 } },
+    awkNote = "Rampage (49 s, short cooldowns): Crushed Rock is the way in, any punch string goes into Water Stream Cutting Fist and from there The Final Hunt point-blank (one use, 69%, lost if it misses); afterwards loop Water Stream and Crushed Rock, and keep Rock Splitting Fist for their dash attacks",
+  },
+
+  -- 1 Doom Dive, 2 Crowd Buster, 3 Hammer Heel, 4 Binding Cloth
+  -- awakened: 1 Hunter's Mark, 2 Great Fajin, 3 God Slayer, 4 Sky Ripping Fist
+  MonsterForm = {
+    desc = "Chaser: punches into Binding Cloth, Hammer Heel as they come down, Crowd Buster to pick them up, Doom Dive last; Crowd Buster is also the way in",
+    bnb = "m m m s4 s3 s2", bnbLabel = "Binding Cloth, Hammer Heel, Crowd Buster",
+    dash = "m m s4 s3 s2",
+    combo = "m m m s4 s3 s2 s1", label = "Binding Cloth, Hammer Heel, Crowd Buster, Doom Dive",
+    options = { "m m m s4", "m m m s4 s3 s2", "m m m s3 s2", "m m m m s2" },
+    links = { 4, 3 }, down = { 3, 2, 1, 4 },
+    guard = { 3, 1 },
+    approach = { { 2, 8, 14 } },
+    space = { 1, 3 },
+    crowd = 2,
+    awk = "m m m s1 s3 s4", awkLabel = "Hunter's Mark, God Slayer on the marked target, Sky Ripping Fist",
+    awkApproach = { { 1, 4, 9 }, { 2, 12, 28 } },
+    awkNote = "Limit Breaker (50 s): Hunter's Mark first because it marks them, then God Slayer on the marked target, Sky Ripping Fist and Great Fajin for whoever runs; that Mark plus God Slayer also unlocks Cosmic Form, which kills its user when it ends",
+  },
+
+  -- 1 Machine Gun Blows, 2 Ignition Burst, 3 Blitz Shot, 4 Jet Dive
+  -- awakened: 1 Thunder Kick, 2 Speedblitz Dropkick, 3 Flamewave Cannon, 4 Incinerate
+  DestructiveCyborg = {
+    desc = "Safe mid-range bully: punches into Machine Gun Blows, Ignition Burst on the launched body (its biggest hit), Blitz Shot and Jet Dive to finish; never Machine Gun Blows into a guard",
     bnb = "m m m s1 s2", bnbLabel = "Machine Gun Blows into Ignition Burst",
-    dash = "m m m s1 s2", approach = { 3, 2, 4 }, crowd = 4 },
-  DeadlyNinja = { desc = "Hit and run: Shuriken and Flash Strike to get in, Scatter and Whirlwind Kick to keep the string going",
-    combo = "m m m s3 m m m u s4 d m m J S s2 m m J S s1", label = "Scatter, uppercut, Shuriken, downslam, Whirlwind Kick, Flash Strike",
-    bnb = "m m J S s2", bnbLabel = "Whirlwind Slam: downslam into Whirlwind Kick",
-    dash = "m m m s3", approach = { 4, 1 } },
-  BrutalDemon = { desc = "Heavy hitter: armor through their hits, Grand Slam and Homerun break guards, Foul Ball from range",
-    combo = "m m m u s3 m m m m s4 d m m m m s1 s2", label = "uppercut, Grand Slam, Foul Ball, Homerun, Beatdown",
-    bnb = "m m m u s3", bnbLabel = "uppercut into Grand Slam",
-    dash = "m m m u s3", approach = { 4, 3, 2 }, crowd = 3 },
-  BladeMaster = { desc = "Duelist: Pinpoint Cut to get in, Quick Slice between strings, Split Second Counter on their swing",
-    combo = "m m m s1 m m m s3 m m J S", label = "Quick Slice, Pinpoint Cut, downslam",
-    bnb = "m m m s1", bnbLabel = "Quick Slice",
-    dash = "m m m s1 m m m s3", approach = { 3 }, crowd = 2 },
-  WildPsychic = { desc = "Zoner: Crushing Pull, Stone Coffin and Windstorm from range, Expulsive Push when they get close",
-    combo = "m m m m s1 s2 w0.3 s3 w0.3 m m m m s4", label = "Crushing Pull, Windstorm Fury, Stone Coffin, Expulsive Push",
-    bnb = "m m m m s2", bnbLabel = "Wind Sage: Windstorm Fury and keep punching inside it",
-    dash = "m m m m s1", approach = { 1, 3, 2 }, crowd = 3 },
-  MartialArtist = { desc = "Pressure: Vanishing Kick to get in, Bullet Barrage and Head First in the string, Whirlwind Drop on a crowd",
-    combo = "m m m s1 s4 m m J S s3 s2", label = "Bullet Barrage, Head First, downslam, Whirlwind Drop, Vanishing Kick",
-    bnb = "m m J S s4", bnbLabel = "downslam into Head First",
-    dash = "m m m s1 s4", approach = { 2 }, crowd = 3 },
-  TechProdigy = { desc = "Gadgets: Weboom and Plasma Cannon from range, Twin Burst and Trinity Tear in the string",
-    combo = "m m m s4 m m J S s1 d m m m m s3 m m J S s2", label = "Twin Burst, downslam, Weboom, Trinity Tear, Plasma Cannon",
-    bnb = "m m m s4", bnbLabel = "Twin Burst",
-    dash = "m m m s4", approach = { 1, 2, 3 } },
-  KJ = { desc = "Combo machine: mini uppercut into Swift Sweep, Ravage and Collateral Ruin; Spiraling Storm on their swing",
-    combo = "m m m u s2 d m m m u s1 ds d m m m u s3", label = "uppercut, Swift Sweep, Ravage, Collateral Ruin",
-    bnb = "m m m u s2", bnbLabel = "uppercut into Swift Sweep",
-    dash = "m m m u s2", approach = {}, crowd = 3 },
-  Sorcerer = { desc = "Zoner: Infinity up, Erase and Repulse from range, Attract to pull them into punches",
-    combo = "m m m s4 m m m m s2", label = "Attract into Repulse",
-    bnb = "m m m m s2", bnbLabel = "string into Repulse",
-    dash = "m m m s4", approach = { 3, 2, 4 } },
+    dash = "m m s1 s2",
+    combo = "m m m s1 s2 s3 s4", label = "Machine Gun Blows, Ignition Burst, Blitz Shot, Jet Dive",
+    options = { "m m m s1", "m m m s1 s2", "m m m m s2", "m m m s2" },
+    links = { 1, 2 }, down = { 2, 1, 3 },
+    guard = { 2, 3 },
+    approach = { { 4, 8, 13 }, { 3, 10, 20 } },
+    space = { 2, 3 },
+    crowd = 4,
+    awk = "m m m s1 s2 s3", awkLabel = "Thunder Kick, Speedblitz Dropkick, Flamewave Cannon",
+    awkApproach = { { 2, 10, 25 }, { 3, 10, 22 } },
+    awkNote = "Maximum Energy Output (47 s): Speedblitz Dropkick is the invulnerable way in on someone standing, punches go into Thunder Kick (they cannot ragdoll-cancel it), Flamewave Cannon at mid range; Incinerate once, point-blank, on someone low or downed",
+  },
+
+  -- 1 Flash Strike, 2 Whirlwind Kick, 3 Scatter, 4 Explosive Shuriken
+  -- awakened: 1 Twinblade Rush, 2 Straight On, 3 Carnage, 4 Fourfold Flashstrike
+  DeadlyNinja = {
+    desc = "Hit and run: punches into Scatter (it brings them back to you), punches into Whirlwind Kick, then Explosive Shuriken and Flash Strike on the downed body",
+    bnb = "m m m s3 m m m s2", bnbLabel = "Scatter, three punches, Whirlwind Kick",
+    dash = "m m s3 m m m s2",
+    combo = "m m m s3 m m m s2 s4 s1", label = "Scatter, Whirlwind Kick, Explosive Shuriken, Flash Strike",
+    options = { "m m m s3", "m m m s2", "m m m s3 m m m s2", "m m m m s4 s1" },
+    links = { 3, 2 }, down = { 4 },
+    guard = { 3, 2, 4 },
+    approach = { { 1, 11, 20 } },
+    space = { 2 },
+    crowd = 3,
+    awk = "m m m s1 s4", awkLabel = "Twinblade Rush into Fourfold Flashstrike",
+    awkApproach = { { 1, 6, 22 }, { 4, 8, 20 } },
+    awkNote = "Can You Even See Me? (42 s, nothing is one-use): Twinblade Rush is instant and cannot be ragdoll-cancelled, so it is both the way in and the follow-up to any punch; Fourfold Flashstrike after it, Carnage on a group, and do not throw Straight On into a guard",
+  },
+
+  -- 1 Homerun, 2 Beatdown, 3 Grand Slam, 4 Foul Ball
+  -- awakened: 1 Savage Tornado, 2 Brutal Beatdown, 3 Strength Difference, 4 Death Blow (counter: never in a route)
+  BrutalDemon = {
+    desc = "Slow heavy bat: punches into Beatdown, Homerun off the ground, side dash and Grand Slam under them; Homerun, Grand Slam and the Foul Ball grab ignore a guard",
+    bnb = "m m m s2 s1", bnbLabel = "Beatdown, Homerun off the ground",
+    dash = "m m s2 s1",
+    combo = "m m m s2 s1 ds s3 s4", label = "Beatdown, Homerun, side dash, Grand Slam, Foul Ball",
+    options = { "m m m s2", "m m m s2 s1", "m m m m s1", "m m m m s1 s2" },
+    links = { 2, 1 }, down = { 1, 4, 3, 2 },
+    guard = { 1, 3, 4 },
+    approach = { { 3, 14, 22 }, { 2, 7, 12 }, { 4, 9, 16 } },
+    space = { 1, 4 },
+    crowd = 3,
+    awk = "m m m s3,2 s1", awkLabel = "Strength Difference (Brutal Beatdown if it is cooling down), then Savage Tornado",
+    awkApproach = { { 3, 6, 16 }, { 1, 5, 10 } },
+    awkNote = "Pumped Up (47 s): Strength Difference is the armored dash that cannot be escaped once it lands, Brutal Beatdown and Savage Tornado are the unblockable follow-ups; Death Blow is the one-use counter, raised only when they are about to hit from close",
+  },
+
+  -- 1 Quick Slice, 2 Atmos Cleave, 3 Pinpoint Cut, 4 Split Second Counter (counter: never in a route)
+  -- awakened: 1 Sunset, 2 Solar Cleave, 3 Sunrise, 4 Atomic Slash
+  BladeMaster = {
+    desc = "Duelist: punches into Quick Slice, Pinpoint Cut to get back in, Atmos Cleave on the falling body; Split Second Counter on their swing",
+    bnb = "m m m s1 s3", bnbLabel = "Quick Slice, Pinpoint Cut back in",
+    dash = "m m s1 s3",
+    combo = "m m m s1 s3 s2", label = "Quick Slice, Pinpoint Cut, Atmos Cleave",
+    options = { "m m m s1", "m m m s1 s3", "m m m m s3", "m m m m w0.3 s2 s1" },
+    links = { 1, 3 }, down = { 2, 1, 3 },
+    guard = { 2, 3 },
+    approach = { { 3, 7, 12 } },
+    space = { 1, 2 },
+    crowd = 2,
+    awk = "m m m s1 s2 s3", awkLabel = "Sunset, Solar Cleave, Sunrise",
+    awkApproach = { { 2, 8, 26 }, { 1, 5, 14 } },
+    awkNote = "Scorching Blade (50 s): Solar Cleave catches anyone running, punches go into Sunset (63%, unblockable), Sunrise only on someone who cannot counter; Atomic Slash once, on an opponent who is down with no evasive, because it kills from full health",
+  },
+
+  -- 1 Crushing Pull, 2 Windstorm Fury, 3 Stone Coffin, 4 Expulsive Push
+  -- awakened: 1 Cosmic Strike, 2 Psychic Ricochet, 3 Terrible Tornado, 4 Sky Snatcher
+  WildPsychic = {
+    desc = "Control: a full four-punch string, Crushing Pull to drag the downed body back, Stone Coffin they cannot escape, then Expulsive Push; fastest punches in the game",
+    bnb = "m m m m s1 s3", bnbLabel = "four punches, Crushing Pull, Stone Coffin",
+    dash = "m m m m s1 s3",
+    combo = "m m m m s1 s2 s3 m m m m s4", label = "Crushing Pull, Windstorm Fury, Stone Coffin, four punches, Expulsive Push",
+    options = { "m m m m s1", "m m m m s1 s3", "m m m m s3", "m m m m s2 s3" },
+    links = {}, down = { 1, 3, 2, 4 },
+    guard = { 4 },
+    approach = { { 1, 8, 20 }, { 3, 8, 20 }, { 2, 4, 9 } },
+    space = { 4, 2 },
+    crowd = 3,
+    awk = "m m m s2 s1", awkLabel = "Psychic Ricochet, Cosmic Strike while they bounce",
+    awkApproach = { { 4, 8, 22 }, { 1, 0, 10 } },
+    awkNote = "Berserk (53 s): Psychic Ricochet is the unblockable grab off any punch and gives 8 s of armor, Cosmic Strike can be thrown while they bounce, Sky Snatcher chases; Terrible Tornado once (95%), only on someone downed with no evasive or stuck in a missed move, never into a guard",
+  },
+
+  -- 1 Bullet Barrage, 2 Vanishing Kick, 3 Whirlwind Drop, 4 Head First
+  -- awakened: 1 Grand Fissure, 2 Twin Fangs, 3 Earth Splitting Strike, 4 Last Breath
+  MartialArtist = {
+    desc = "Pressure: punches into Bullet Barrage, Head First as they roll, Whirlwind Drop and Vanishing Kick twice on the downed body; Whirlwind Drop is the safe button",
+    bnb = "m m m s1 s4", bnbLabel = "Bullet Barrage into Head First",
+    dash = "m m s1 s4",
+    combo = "m m m s1 s4 s3 s2", label = "Bullet Barrage, Head First, Whirlwind Drop, Vanishing Kick twice",
+    options = { "m m m s3", "m m m s2", "m m m s1 s4", "m m m s4" },
+    links = { 3, 2, 1, 4 }, down = { 4, 2, 3, 1 },
+    guard = { 3, 2, 4 },
+    approach = { { 2, 8, 15 } },
+    space = { 3, 2 },
+    crowd = 3,
+    awk = "m m m s2 s1 s4", awkLabel = "Twin Fangs, Grand Fissure, Last Breath",
+    awkApproach = { { 2, 6, 12 }, { 1, 8, 18 }, { 3, 10, 28 } },
+    awkNote = "Dragon's Descent (42 s, the shortest): punches into Twin Fangs (armored, unblockable), Grand Fissure under them, and Last Breath (one use, 85%) as the last hit of that string; Earth Splitting Strike from range, it cannot hit someone right in front of you",
+  },
+
+  -- 1 Weboom, 2 Plasma Cannon, 3 Trinity Tear, 4 Twin Burst
+  -- awakened: 1 Photon Edge, 2 Photon Dive, 3 Conquest, 4 Missiles
+  TechProdigy = {
+    desc = "Gadgets: Weboom walks them down, punches into Twin Burst, Trinity Tear as you come down, Plasma Cannon through any guard",
+    bnb = "m m m s4 s3", bnbLabel = "Twin Burst into Trinity Tear",
+    dash = "m m s4 s3",
+    combo = "m m m s4 s1 s3 s2", label = "Twin Burst, Weboom, Trinity Tear, Plasma Cannon",
+    options = { "m m m s4", "m m m s4 s3", "m m m m s3", "m m m s1" },
+    links = { 4, 1 }, down = { 3, 1, 4, 2 },
+    guard = { 2, 1 },
+    approach = { { 1, 8, 25 }, { 2, 10, 22 }, { 3, 6, 12 } },
+    space = { 4, 1 },
+    crowd = 3,
+    awk = "m m s1 s2", awkLabel = "two mech punches, Photon Edge, Photon Dive",
+    awkApproach = { { 4, 12, 50 }, { 2, 8, 25 } },
+    awkNote = "Iron Giant (86 s, 115 HP, ordinary hits do not stun it): two mech punches into Photon Edge is a true combo and Photon Edge is back every 8 s, Photon Dive on groups, Missiles from range; Conquest once, an instant kill but blockable, so only on someone downed or stuck in a move",
+  },
+
+  -- 1 Ravage, 2 Swift Sweep, 3 Collateral Ruin, 4 Spiraling Storm (counter: never in a route)
+  -- awakened: 1 Stoic Bomb, 2 20-20-20 Dropkick, 3 Five Seasons, 4 Unlimited Flex Works
+  KJ = {
+    desc = "Fast hands, big knockback: punches into Swift Sweep, dash back in, punches into Ravage; Collateral Ruin to get people off you, Spiraling Storm on their swing",
+    bnb = "m m m s2 d m m m s1", bnbLabel = "Swift Sweep, dash back in, Ravage",
+    dash = "m m s1",
+    combo = "m m m s2 d m m m m s3 d s1", label = "Swift Sweep, dash, four punches, Collateral Ruin, dash, Ravage",
+    options = { "m m m s2", "m m m s1", "m m m s2 d m m m s1", "m m m m s3 d s1" },
+    links = { 2, 1 }, down = { 2, 1, 3 },
+    guard = { 2, 1, 3 },
+    approach = {},
+    space = { 3 },
+    crowd = 3,
+    awk = "m m m s2", awkLabel = "three punches into 20-20-20 Dropkick",
+    awkApproach = { { 2, 6, 28 } },
+    awkNote = "20 Series ends on a move: spend it on 20-20-20 Dropkick, an instant kill that goes through Death Counter and Death Blow and does not end the awakening when it misses; Unlimited Flex Works only unlocks after 700 damage dealt, Stoic Bomb only standing right on top of them",
+  },
+
+  -- 1 Infinity (toggle, switched on once), 2 Repulse, 3 Erase, 4 Attract. No awakening.
+  Sorcerer = {
+    desc = "Infinity on and everything kills: a four-punch string ends in a 96% Black Flash, Repulse down a straight line, Erase at range, Attract for a group",
+    bnb = "m m m m s2", bnbLabel = "four punches (the last is a 96% Black Flash), Repulse to finish",
+    dash = "m m m m s2",
+    combo = "m m m m s2", label = "four punches, Repulse",
+    options = { "m m m m s2", "m m m s2", "m m m s4" },
+    links = { 2, 4, 3 }, down = { 2, 3, 4 },
+    guard = { 2, 3, 4 },
+    approach = { { 2, 6, 40 }, { 3, 12, 40 }, { 4, 5, 18 } },
+    space = { 2, 4 },
+    crowd = 4,
+    awk = nil, awkLabel = nil,
+    awkApproach = {},
+    awkNote = "No awakening: keep Infinity switched on, nobody near you can hurt you and every move is an instant kill",
+  },
 }
 
 local function styleRoute(spec)
@@ -1100,6 +1504,7 @@ function Brain.prepareKit(kit)
   kit.name = kit.name or "Unknown"
   kit.moves = kit.moves or {}
   if not kit.awakened or #kit.awakened == 0 then kit.awakened = kit.moves end
+  kit._byKey = {}
   local function fix(list, prefix)
     for i = 1, #list do
       local mv = list[i]
@@ -1111,10 +1516,37 @@ function Brain.prepareKit(kit)
       mv.range = tonumber(mv.range) or 8
       mv.lock = tonumber(mv.lock) or 1.0
       if mv.grab then mv.unblockable = true end
+      mv._tool = (string.gsub(string.lower(mv.name), "[^%w]", ""))
+      if mv.alias then mv._toolAlias = (string.gsub(string.lower(mv.alias), "[^%w]", "")) end
+      kit._byKey[mv.key] = mv
     end
   end
   fix(kit.moves, "b")
   if kit.awakened ~= kit.moves then fix(kit.awakened, "a") end
+  -- what each move does (damage, what it leaves them in, for how long)
+  local kitKey = nil
+  for key, k in pairs(Brain.KITS) do
+    if k == kit then kitKey = key end
+  end
+  local data = kitKey and Brain.MOVE_DATA[kitKey] or nil
+  local function facts(list)
+    for i = 1, #list do
+      local mv = list[i]
+      local dd = data and data[mv.name] or nil
+      if dd then
+        for k, val in pairs(dd) do
+          if mv[k] == nil then mv[k] = val end
+        end
+      end
+      if mv.dmg == nil then mv.dmg = mv.fin and 16 or 12 end
+      if mv.leaves == nil then mv.leaves = mv.ext and "stun" or "knockback" end
+      if mv.stunT == nil then mv.stunT = mv.leaves == "stun" and 0.8 or 0.4 end
+    end
+  end
+  facts(kit.moves)
+  if kit.awakened ~= kit.moves then facts(kit.awakened) end
+  kit.m1Dmg = kit.m1Dmg or Brain.TIMING.m1Dmg
+  kit.m1Stun = kit.m1Stun or Brain.TIMING.m1Stun
   kit._rn = rolesOf(kit.moves)
   kit._ra = rolesOf(kit.awakened)
   local rn, ra = kit._rn, kit._ra
@@ -1125,12 +1557,82 @@ function Brain.prepareKit(kit)
   end
   kit.style = style
   kit.routeLabels = {}
-  if style and type(style.approach) == "table" and not kit.approach then
-    local list = {}
-    for i = 1, #style.approach do
-      if kit.moves[style.approach[i]] then list[#list + 1] = style.approach[i] end
+  -- Moves on the way in, each with the distances it actually lands at
+  -- ({ slot, from, to }); the style's list replaces the kit's own.
+  kit.band, kit.bandAwk = {}, {}
+  local function bands(src, list, into)
+    local out = {}
+    for i = 1, #src do
+      local e = src[i]
+      local slot, lo, hi = e, nil, nil
+      if type(e) == "table" then slot, lo, hi = e[1], e[2], e[3] end
+      local mv = list[slot]
+      if mv and not mv.counter then
+        out[#out + 1] = slot
+        if lo or hi then into[slot] = { tonumber(lo) or 0, tonumber(hi) or mv.range or 8 } end
+      end
     end
-    kit.approach = list
+    return out
+  end
+  if style and type(style.approach) == "table" then kit.approach = bands(style.approach, kit.moves, kit.band) end
+  if style and type(style.awkApproach) == "table" and kit.awakened ~= kit.moves then
+    kit.approachAwk = bands(style.awkApproach, kit.awakened, kit.bandAwk)
+  end
+  -- The style as leanings, not a script: the moves its strings use get a
+  -- head start when the next thing to do is chosen, and its main string says
+  -- how many punches come before a move.
+  kit.prior, kit.priorAwk = {}, {}
+  kit.links, kit.linksAwk = {}, {}     -- moves the style throws straight after punches: they link from an M1's stun
+  local function lean(spec, w, into, links)
+    if type(spec) ~= "string" then return end
+    local prev, nth = nil, 0
+    for tok in string.gmatch(spec, "%S+") do
+      if string.sub(tok, 1, 1) == "s" then
+        nth = nth + 1
+        local first = true
+        for n in string.gmatch(string.sub(tok, 2), "%d+") do
+          local slot = tonumber(n)
+          local ww = w
+          if nth > 1 then ww = w * 0.6 end       -- the string's first move leans most
+          if not first then ww = ww * 0.5 end    -- (an "or else" move)
+          if (into[slot] or 0) < ww then into[slot] = ww end
+          if prev == "m" and links then links[slot] = true end
+          first = false
+        end
+      end
+      prev = tok
+    end
+  end
+  if style then
+    lean(style.bnb, 0.3, kit.prior, kit.links)
+    lean(style.dash, 0.25, kit.prior, kit.links)
+    for i, spec in ipairs(style.options or {}) do lean(spec, math.max(0.3 - 0.07 * (i - 1), 0.08), kit.prior, kit.links) end
+    lean(style.combo, 0.1, kit.prior, kit.links)
+    lean(style.awk, 0.3, kit.priorAwk, kit.linksAwk)
+    local lead = 0
+    for tok in string.gmatch(style.bnb or "", "%S+") do
+      if tok == "m" then lead = lead + 1 else break end
+    end
+    -- (four means the move follows the knockdown of the 4th punch, not a stun)
+    if lead >= 1 then kit.punchesFirst = math.min(lead, 4) end
+    if type(style.links) == "table" then
+      -- the style names its stun links itself: a move written after four
+      -- punches follows a knockdown and isn't one
+      kit.links = {}
+      for _, slot in ipairs(style.links) do
+        if kit.moves[slot] and not kit.moves[slot].counter then kit.links[slot] = true end
+      end
+    end
+    kit.downPrior = {}
+    for i, slot in ipairs(style.down or {}) do
+      if kit.moves[slot] then kit.downPrior[slot] = math.max(0.35 - 0.1 * (i - 1), 0.05) end
+    end
+  end
+  -- what goes through a raised guard, and what pushes someone off us
+  kit.guardSlots, kit.spaceSlots = {}, {}
+  if style then
+    kit.guardSlots = bands(style.guard or {}, kit.moves, {})
+    kit.spaceSlots = bands(style.space or {}, kit.moves, {})
   end
   kit.approach = kit.approach or concat(rn.gap, rn.poke)
   kit.approachAwk = kit.approachAwk or concat(ra.gap, ra.poke)
@@ -1182,19 +1684,22 @@ function Brain.prepareKit(kit)
   end
   -- the character's own combos (they replace the generic ones by name)
   if style then
-    local function ok(steps)
-      -- every move the route names has to exist in this kit
+    local function ok(steps, list)
+      -- every move the route names has to exist in this kit (and a counter
+      -- is never part of a string)
       for i = 1, #steps do
         if steps[i][1] == "skill" then
           for j = 2, #steps[i] do
-            if not kit.moves[steps[i][j]] then return false end
+            local mv = list[steps[i][j]]
+            if not mv or mv.counter then return false end
           end
         end
       end
       return #steps > 0
     end
-    local function install(name, spec, label)
+    local function install(name, spec, label, list)
       if type(spec) ~= "string" then return end
+      list = list or kit.moves
       local steps = styleRoute(spec)
       if kit.noSlam then
         -- no downslam for this character: the jump and the slam become plain M1s
@@ -1202,7 +1707,7 @@ function Brain.prepareKit(kit)
           if steps[i][1] == "m1jump" or steps[i][1] == "slam" then steps[i] = { "m1" } end
         end
       end
-      if ok(steps) then
+      if ok(steps, list) then
         r[name] = steps
         kit.routeLabels[name] = label
       end
@@ -1210,23 +1715,32 @@ function Brain.prepareKit(kit)
     install("dump", style.combo, style.label)
     install("bnb", style.bnb, style.bnbLabel)
     install("dashcombo", style.dash, "dash landed: " .. tostring(style.bnbLabel or "punches into a move"))
+    if kit.awakened ~= kit.moves then install("awakened", style.awk, style.awkLabel, kit.awakened) end
   end
   kit.routes = r
   kit._prepared = true
   return kit
 end
 
--- Looks a kit up by key, display name or the character it's based on
--- (case and spaces ignored). Returns the key and the kit.
+-- Looks a kit up by key, display name, the character it's based on, or the
+-- game's own short name for it (the "Character" attribute TSB puts on every
+-- character: "Bald", "Hunter", "Zombie", ...). Case and spaces ignored.
+-- Returns the key and the kit.
 function Brain.findKit(name)
   if type(name) ~= "string" then return nil, nil end
   local function norm(x) return (string.gsub(string.lower(tostring(x or "")), "[^%w]", "")) end
   local n = norm(name)
   if n == "" then return nil, nil end
   for key, kit in pairs(Brain.KITS) do
-    if norm(key) == n or norm(kit.name) == n or norm(kit.based) == n or (kit.alias and norm(kit.alias) == n) then
+    if norm(key) == n or norm(kit.name) == n or norm(kit.based) == n or (kit.alias and norm(kit.alias) == n)
+       or (kit.code and norm(kit.code) == n) then
       return key, kit
     end
+  end
+  -- (first names too: "Garou", "Genos", "Sonic", "Tatsumaki", "Gojo")
+  for key, kit in pairs(Brain.KITS) do
+    local b = norm(kit.based)
+    if #n >= 4 and b ~= "" and (string.find(b, n, 1, true) or string.find(n, b, 1, true)) then return key, kit end
   end
   return nil, nil
 end
@@ -1264,7 +1778,7 @@ Brain.DEFAULTS = {
   counterReads = true,     -- throw the counter on a confident rhythm read, not only on a seen swing
   respectDist = 24,        -- how far to stay from an awakened enemy
   rushRange = 20,          -- a forward dash covers about this much ground: read it from here
-  useDownslam = true,      -- 3 M1s, jump, M1: ragdolls and goes through block
+  useDownslam = false,     -- jump-timed strings (3 M1s, jump, M1). Off: the timing doesn't hold up in the live game
   juke = false,            -- side dash in and out of their forward-dash range in neutral (1v1 only)
   curveDash = true,        -- forward dashes arc in from the side instead of a straight line
   avoidHazards = true,     -- stay out of lingering effects (tornadoes, coffins, craters)
@@ -1276,7 +1790,7 @@ Brain.DEFAULTS = {
   patience = 1.5,          -- seconds to wait at range with nothing thrown before walking in
   stickyTarget = true,     -- stay on the one we're fighting instead of re-picking all the time
   targetHold = 6,          -- seconds a fresh target is kept at least
-  readCounters = true,     -- a ready counter + a stand-still animation: treat it as a counter stance
+  readCounters = false,    -- guess a counter stance from a stand-still animation (off: it backed the AI off players who weren't countering)
   counterWait = 1.2,       -- seconds to stay off someone who may be in a counter stance
   counterFresh = 0.2,      -- our own counter is only thrown this soon after their swing starts
   useStyle = true,         -- play each character its own way (Brain.STYLES): its combos, way in, crowd move
@@ -1299,6 +1813,24 @@ Brain.DEFAULTS = {
   dodgeUnblockable = true, -- a move a guard doesn't stop (grab, unblockable): dash out instead of blocking
   respectArmor = true,     -- a move with armor or i-frames (known by id or name): don't punch into it
   safeDashIn = true,       -- no forward-dash opener into a guard, a counter stance or a ready counter
+  dashFirst = true,        -- the way in is a forward dash thrown at the right distance (it lands the first hit)
+  dashMin = 7, dashMax = 18,   -- that distance, in studs
+  dodgeFirst = true,       -- the first swing of a string is side-dashed, not guarded (then punished); no dash: guard
+  cautionHp = 0.35,        -- under this share of health: push them off with the style's space move, go in on openings
+  dumpFailed = true,       -- a combo that failed once on a player is not tried on them again for routeFailTime
+  routeFailTime = 25,
+  rateThem = true,         -- rate each player (weak / average / strong) and fight them accordingly
+  readKit = true,          -- an unnamed animation from a known character, in reach of one of its moves, is read as that move
+  watchBack = true,        -- anyone closing in from the side or behind while we fight is treated as an enemy
+  sneakRange = 11,
+  wallNear = 5,            -- a wall this close with them on the open side, while they are landing hits: get out
+  wakePunch = true,        -- punch through their punches in the half second of stun immunity after standing up
+  freeChoice = true,       -- no script: each moment it picks between the next punch and every ready move (see _choose)
+  punchesFirst = 2,        -- punches that have to land before a move is chosen (a style can say otherwise)
+  chooseMin = 0.45,        -- a move is only chosen when it is at least this likely to land
+  freePunches = 3,         -- punches thrown before one has to be seen landing (see _punchOK)
+  probeWait = false,       -- wait for each verdict before the next unconfirmed punch
+  probeGap = 0.45, probeGrow = 0.1,  -- seconds between lone probes while nothing lands, and how it grows
   safeFourth = true,       -- don't throw the 4th punch at someone slipping out of reach (a missed 4th stuns us)
   confirmHits = true,      -- a combo only continues while its hits are landing (health dropped, or stunned / down)
   standoff = false,        -- true: the old per-tactic waiting distances (circles out of reach)
@@ -1334,6 +1866,7 @@ end
 function Brain:reset()
   self.now = 0
   self.ready = {}          -- cooldown key -> time it is ready again
+  self.hitTry, self.hitOld = nil, nil
   self.lockUntil = 0       -- our own move animation lock
   self.combo = 0
   self.lastM1 = -100
@@ -1366,6 +1899,8 @@ function Brain:reset()
   self.evasiveTry = nil    -- last ragdoll-cancel press, until we're seen standing
   self.hazards = {}
   self.routeBook = self.routeBook or {}     -- what has worked on each opponent (kept across resets)
+  self.routeFail = self.routeFail or {}     -- combos that failed on each opponent, and when
+  self.moveBook = self.moveBook or {}       -- per opponent, per move: thrown and landed (kept across resets, saved)
   self.profiles = self.profiles or {}       -- what is known about each player (kept across resets, saved by the host)
   -- the attack predictor: will this player start an attack in the next 0.4 s?
   -- Inputs: the last netHistory looks at the player (their recent behaviour,
@@ -1458,6 +1993,14 @@ end
 -- (remaining seconds by key); otherwise we track them locally.
 --------------------------------------------------------------------------------
 function Brain:_isReady(key, me)
+  -- A move whose tool isn't on the hotbar right now can't be pressed: an
+  -- awakening that swaps weapon sets (Undying Hero's axe and pistols), or a
+  -- move list that isn't the one the game is showing. (Only when the host
+  -- sends the tools it sees, and at least one of this list's moves is there.)
+  if self.toolsOk and me and me.tools then
+    local mv = self.kit._byKey and self.kit._byKey[key]
+    if mv and mv._tool and not me.tools[mv._tool] and not (mv._toolAlias and me.tools[mv._toolAlias]) then return false end
+  end
   local cds = me and me.cooldowns
   if cds and cds[key] ~= nil then return cds[key] <= 0 end
   return self.now >= (self.ready[key] or -HUGE)
@@ -1475,7 +2018,8 @@ function Brain:_spend(key, cd) self.ready[key] = self.now + cd end
 -- doesn't start from nothing each run.
 --   seen     seconds watched        swings / blocks / counters / dashes  what they did
 --   landed   hits they landed on anyone      tookHits  hits they took from anyone
---   myHit    our punches that hurt them      myBlocked our punches that did nothing
+--   myHit    our punches that hurt them      myBlocked our punches they guarded
+--   myMiss   our punches they got out of     whiffs    swings of theirs that hit air
 --   beatMe   times they killed us            iBeat     times we killed them
 --   caution  0..1, up when they beat us, down when we beat them
 --------------------------------------------------------------------------------
@@ -1484,10 +2028,36 @@ function Brain:_profile(name)
   local p = self.profiles[name]
   if not p then
     p = { seen = 0, swings = 0, blocks = 0, counters = 0, dashes = 0, landed = 0, tookHits = 0,
-          myHit = 0, myBlocked = 0, beatMe = 0, iBeat = 0, caution = 0 }
+          myHit = 0, myBlocked = 0, myMiss = 0, whiffs = 0, beatMe = 0, iBeat = 0, caution = 0 }
     self.profiles[name] = p
   end
+  if p.myMiss == nil then p.myMiss = 0 end
+  if p.whiffs == nil then p.whiffs = 0 end
   return p
+end
+
+-- HOW GOOD ARE THEY? Worked out from what this player has done so far (and
+-- saved with the training): how much of our offense they stop (guarding it,
+-- or not being there), and how much of their own lands.
+--   kind    "unknown" (too little seen), "weak", "average" or "strong"
+--   blocks  share of our punches they guarded     dodges  share they got out of
+--   acc     share of their swings that landed
+function Brain:_rate(p)
+  local r = { kind = "unknown", blocks = 0, dodges = 0, acc = 0, n = 0 }
+  if not p then return r end
+  local mine = p.myHit + p.myBlocked + (p.myMiss or 0)
+  r.n = mine
+  if mine >= 6 then
+    r.blocks = p.myBlocked / mine
+    r.dodges = (p.myMiss or 0) / mine
+  end
+  local theirs = p.landed + (p.whiffs or 0)
+  if p.swings >= 6 then r.acc = clamp(p.landed / math.max(p.swings, theirs, 1), 0, 1) end
+  if mine < 6 and p.swings < 6 then return r end
+  local def = r.blocks + r.dodges
+  local score = 0.6 * def + 0.4 * r.acc + 0.15 * (p.caution or 0)
+  if score < 0.22 then r.kind = "weak" elseif score < 0.45 then r.kind = "average" else r.kind = "strong" end
+  return r
 end
 
 function Brain:exportTraining()
@@ -1503,7 +2073,7 @@ function Brain:exportTraining()
       bb[l][j] = r4(self.net.b[l][j])
     end
   end
-  return { v = 2, profiles = self.profiles, routeBook = self.routeBook,
+  return { v = 2, profiles = self.profiles, routeBook = self.routeBook, moveBook = self.moveBook,
            net = { sizes = self.net.sizes, w = w, b = bb, steps = self.net.steps,
                    acc = self.netAcc, samples = self.netSamples } }
 end
@@ -1527,6 +2097,19 @@ function Brain:importTraining(t)
           if okE then mine.emb = e end
         end
         n = n + 1
+      end
+    end
+  end
+  if type(t.moveBook) == "table" then
+    for key, book in pairs(t.moveBook) do
+      if type(key) == "string" and type(book) == "table" then
+        local mine = self.moveBook[key] or {}
+        self.moveBook[key] = mine
+        for mn, e in pairs(book) do
+          if type(mn) == "string" and type(e) == "table" and fin(e.n) and fin(e.hit) and e.n >= 0 and e.hit >= 0 then
+            mine[mn] = { n = e.n, hit = math.min(e.hit, e.n) }
+          end
+        end
       end
     end
   end
@@ -1745,7 +2328,7 @@ function Brain:_onEnemyAction(m, a, now)
     if u.minGap < est then est = u.minGap end
     m.cd[a] = now + est
   end
-  if a == "counter" then m.hasCounter = true end
+  if a == "counter" then m.hasCounter, m.sawCounter = true, true end
   if a == "evasive" then self:_log("enemy_evasive", tostring(m.class)) end
   if ATTACK[a] then m.evA = now elseif a == "block" then m.evB = now elseif a == "dash" then m.evD = now
   elseif a == "counter" then m.evC = now end
@@ -1953,6 +2536,9 @@ function Brain:_confirmPending(me, now, lat)
       self.ready[p.key] = p.prevReady
     end
     if self.lockUntil > now then self.lockUntil = now end
+    -- nothing was thrown, so there is nothing to judge
+    local h = self.hitTry
+    if h and not h.judged and abs(h.t - p.t) < 0.02 then h.judged = true end
     self.pending = nil
     self.stats.dropped = (self.stats.dropped or 0) + 1
     self:_log("dropped", p.name)
@@ -2024,12 +2610,11 @@ function Brain:_vet(o, m, me, now, lat)
   local sw = m.swing
   if not sw or sw.inst ~= start then
     local n = 1
-    if sw and sw.what == "swing" and start - sw.inst < 0.75 then n = sw.n + 1 end
+    if sw and (sw.what == "swing" or sw.what == "whiff") and start - sw.inst < 0.75 then n = sw.n + 1 end
     sw = { inst = start, n = n, what = "swing" }
     m.swing = sw
-    local h = self.hitTry
-    if guess and h and h.id == o.id and start - h.t > -0.01 and start - h.t < lat + h.wind + 0.45
-       and h.d <= self.kit.m1Range + 1.5 then
+    local h = self:_tryAt(o.id, start, lat)
+    if guess and h then
       -- it began as our hit was due. With their health visible, it only
       -- counts once the health has dropped (the update can trail the
       -- animation by a moment); without it, timing is all there is.
@@ -2061,6 +2646,18 @@ function Brain:_vet(o, m, me, now, lat)
       if o._d - closing * (tHit + lat * 0.5) > reach + 1.0 then
         sw.what = "whiff"
         self.stats.whiffsRead = (self.stats.whiffsRead or 0) + 1
+        if m.prof then m.prof.whiffs = (m.prof.whiffs or 0) + 1 end
+      end
+    end
+  end
+  if not guess and o.moveName and o._kit and not sw.booked then
+    sw.booked = true
+    local list = o._kit.moves or {}
+    if o.awakened and o._kit.awakened then list = o._kit.awakened end
+    for i = 1, #list do
+      if list[i].name == o.moveName then
+        m.moveCd = m.moveCd or {}
+        m.moveCd[o.moveName] = sw.inst + (tonumber(list[i].cd) or 12)
       end
     end
   end
@@ -2080,7 +2677,25 @@ function Brain:_vet(o, m, me, now, lat)
   -- cover every character's punches; guarding guesses made the AI stand
   -- behind its guard next to people instead of punching them.
   if guess and not self.cfg.blockGuesses then
-    o.attacking, o.attackKind, o.attackRange = false, nil, nil
+    -- KNOWING THE CHARACTER. An animation that can't be named, from someone
+    -- whose character is known, who is free, looking at us and inside the
+    -- reach of one of that character's moves that isn't cooling down: it is
+    -- read as that move, the most dangerous one that fits, and answered as
+    -- that move is answered (a guard, or a dash when a guard doesn't stop it).
+    local mv = nil
+    if self.cfg.readKit and sw.what == "swing" and o.action == "skill" then mv = self:_likelyMove(o, m, sw, now) end
+    if mv and age < (mv.windup or 0.2) + 0.8 then
+      o.attacking, o.attackRange = true, mv.range
+      o.attackKind = "melee"
+      if mv.projectileSpeed then o.attackKind = "ranged" end
+      o.moveName, o.moveGuess = mv.name, true
+      if mv.unblockable or mv.grab or mv.breaksGuard then o.attackUnblockable = true end
+      if mv.armor then o.attackArmor = true end
+      return
+    end
+    -- (the action goes too: left in place it was booked as a swing, and one
+    -- unknown animation made an onlooker an attacker for four seconds)
+    o.attacking, o.attackKind, o.attackRange, o.action = false, nil, nil, nil
     return
   end
   if sw.what == "whiff" then
@@ -2113,40 +2728,269 @@ function Brain:_vet(o, m, me, now, lat)
   end
 end
 
+-- Which of their character's moves an unnamed animation most likely is: one
+-- they could be using now (not a counter or a toggle, not one we saw them
+-- use within its cooldown) that reaches us from where they stand. The most
+-- dangerous first: one a guard doesn't stop, then the hardest hitting. The
+-- pick is remembered for that animation and its cooldown is booked, so the
+-- next unnamed animation is read as another of their moves.
+function Brain:_likelyMove(o, m, sw, now)
+  local kit = o._kit
+  if not kit or (o._facing or 0) < 0.5 or o.ragdolled or o.stunned then return nil end
+  if sw.kitMove ~= nil then return sw.kitMove or nil end
+  local list = kit.moves or {}
+  if o.awakened and kit.awakened then list = kit.awakened end
+  m.moveCd = m.moveCd or {}
+  local best, bestV = nil, -1
+  for i = 1, #list do
+    local mv = list[i]
+    if mv and not mv.counter and not mv.buff and (m.moveCd[mv.name] or 0) <= sw.inst
+       and o._d <= (tonumber(mv.range) or 8) + 1.5 then
+      local v = (tonumber(mv.dmg) or 12) / 20
+      if mv.unblockable or mv.grab or mv.breaksGuard then v = v + 2 end
+      if v > bestV then best, bestV = mv, v end
+    end
+  end
+  sw.kitMove = best or false
+  if best then
+    m.moveCd[best.name] = sw.inst + (tonumber(best.cd) or 12)
+    self.stats.kitReads = (self.stats.kitReads or 0) + 1
+  end
+  return best
+end
+
+-- Their most dangerous move that is up and reaches us from where they stand
+-- (for the label, and for not walking into it).
+function Brain:_theirReach(o, now)
+  local kit, m = o._kit, o._m
+  if not kit or not m then return nil end
+  local list = kit.moves or {}
+  if o.awakened and kit.awakened then list = kit.awakened end
+  local best = nil
+  for i = 1, #list do
+    local mv = list[i]
+    if mv and not mv.counter and not mv.buff and ((m.moveCd and m.moveCd[mv.name]) or 0) <= now then
+      if not best or (tonumber(mv.range) or 8) > (tonumber(best.range) or 8) then best = mv end
+    end
+  end
+  return best
+end
+
 -- Did our last hit land? Their health says so. On a host that can't read a
 -- guard or a stun directly (snap.guessing), two things are worked out here:
 --   * health dropped as our hit was due -> they are in hitstun for a moment
 --   * two punches in reach in a row with no damage, and they face us -> they
 --     are blocking: stop feeding the guard and break it (downslam, grab, a
 --     dash round the back)
-function Brain:_judgeHit(o, m, now, lat, closing)
-  local h = self.hitTry
-  if not h or h.id ~= o.id or h.judged or not m then return end
-  if o.hp == nil or h.hp == nil then h.judged = true; return end
-  if o.hp < h.hp - 0.01 then
-    h.judged = true
-    m.noDmg = 0
+function Brain:_judgeHit(o, m, now, lat)
+  if not m then return end
+  local a, b = self.hitOld, self.hitTry
+  if a and (a.judged or a.id ~= o.id) then a = nil end
+  if b and (b.judged or b.id ~= o.id) then b = nil end
+  if not a then a, b = b, nil end          -- a = the oldest one still open
+  if not a then return end
+  if o.hp == nil or a.hp == nil then
+    a.judged = true
+    if b then b.judged = true end
+    return
+  end
+  if o.hp < a.hp - 0.01 then
+    -- their health dropped: the oldest punch in the air takes the credit, a
+    -- later one needs a further drop of its own
+    a.judged, a.hit = true, true
+    if b then b.hp = o.hp end
+    m.noDmg, m.dry = 0, 0
     m.hitByMeT = now
-    if m.prof then m.prof.myHit = m.prof.myHit + 1 end
-    self.stats.hitsSeen = (self.stats.hitsSeen or 0) + 1
-  elseif now - h.t > lat + h.wind + 0.3 or (closing and now - h.t > lat + h.wind + 0.1) then
-    h.judged = true
-    if not h.skill and h.d <= self.kit.m1Range then
-      if (o._d or 0) > self.kit.m1Range + 0.6 or o.ragdolled then
-        -- they weren't there any more (or were down): it hit air. A miss
-        -- says nothing about a guard.
-        m.missed = (m.missed or 0) + 1
-        m.missT = now
-        self.stats.misses = (self.stats.misses or 0) + 1
+    -- how long it took, press to their health dropping: measured, not assumed
+    local took = now - a.t
+    if not a.skill and took > 0.02 and took < 1.2 then
+      if self.hitDelay then self.hitDelay = self.hitDelay * 0.8 + took * 0.2 else self.hitDelay = took end
+    end
+    -- when the stun from it ends (the hit landed about half a ping before it showed)
+    local T = Brain.TIMING
+    local stun = a.stunT
+    if not stun then
+      if a.skill then
+        stun = T.moveStun
       else
-        m.noDmg = (m.noDmg or 0) + 1
-        m.noDmgT = now
-        if m.prof then m.prof.myBlocked = m.prof.myBlocked + 1 end
+        stun = self.kit.m1Stun or T.m1Stun
+        if a.n == 3 then stun = math.max(stun, T.m1StunThird) end
       end
     end
-  elseif closing then
-    h.judged = true     -- replaced before it could be judged: not counted either way
+    m.stunEnd = now - lat * 0.5 + stun
+    m.hitKind = a.kind or (a.skill and "move" or "m1")
+    if not a.skill then
+      if now - (m.strT or -100) > self.kit.comboReset then m.strHits = 0 end
+      m.strHits = (m.strHits or 0) + 1
+      m.strT = now
+    elseif a.kind == "move" then
+      m.strHits = 0            -- a move landed: the punches before the next one start again
+      if a.anim and self.liveGame then
+        -- (in the live game: the test arena's moves have their own lengths)
+        -- it runs its whole course now (the wiki's clip length, a little
+        -- short of it): nothing else can be pressed until it is over, and
+        -- a stun it leaves starts at its end, not at its first hit
+        local over = a.t + math.min(a.anim, 9) * 0.8
+        if over > self.lockUntil then self.lockUntil = over end
+        if a.leaves == "stun" then m.stunEnd = over + stun end
+      end
+    end
+    if a.name then self:_noteMove(o, a.name, true) end
+    if m.prof then m.prof.myHit = m.prof.myHit + 1 end
+    self.stats.hitsSeen = (self.stats.hitsSeen or 0) + 1
+    return
   end
+  local reach = self.kit.m1Range
+  for pass = 1, 2 do
+    local h = a
+    if pass == 2 then h = b end
+    local wait = 0
+    if h then
+      wait = lat + h.wind + 0.3
+      -- (with the delay measured, the verdict doesn't have to wait as long)
+      if not h.skill and self.hitDelay then wait = clamp(self.hitDelay * 1.5 + 0.12, 0.25, wait + 0.15) end
+    end
+    if h and now - h.t > wait then
+      h.judged = true
+      if h.name then self:_noteMove(o, h.name, false) end
+      if not h.skill then
+        -- a punch with nothing to show for it. Every one counts toward the
+        -- "dry" run that slows the punching down (see _punchOK).
+        m.dry = (m.dry or 0) + 1
+        m.dryT = now
+        if h.d > reach or (o._d or 0) > reach + 0.6 or o.ragdolled then
+          -- thrown from too far, or they weren't there any more (or were
+          -- down): it hit air. A miss says nothing about a guard.
+          m.missed = (m.missed or 0) + 1
+          m.missT = now
+          m.dryKind = "miss"
+          if m.prof then m.prof.myMiss = (m.prof.myMiss or 0) + 1 end
+          self.stats.misses = (self.stats.misses or 0) + 1
+        else
+          if now - (m.noDmgT or -100) > 1.5 then m.noDmg = 0 end     -- old ones don't add up to a guard
+          m.noDmg = (m.noDmg or 0) + 1
+          m.noDmgT = now
+          m.dryKind = "guard"
+          if m.prof then m.prof.myBlocked = m.prof.myBlocked + 1 end
+        end
+      end
+    end
+  end
+end
+
+-- THE MOVE BOOK: per opponent, how often each move has been thrown at them
+-- and how often it took health off them. A move that keeps missing on this
+-- player counts for less the next time one is chosen: that is the AI
+-- correcting its own mistakes.
+function Brain:_noteMove(o, name, hit)
+  local key = tostring(o.class or o.name or o.id)
+  local book = self.moveBook[key]
+  if not book then
+    book = {}
+    self.moveBook[key] = book
+  end
+  local e = book[name]
+  if not e then
+    e = { n = 0, hit = 0 }
+    book[name] = e
+  end
+  e.n = e.n + 1
+  if hit then e.hit = e.hit + 1 end
+  if e.n > 12 then e.n, e.hit = e.n * 0.75, e.hit * 0.75 end     -- old tries fade: they can change
+  self.trainingDirty = true
+end
+
+-- 1 for a move never thrown at them or one that always lands; one miss
+-- halves it, two in a row and it is a third.
+function Brain:_trust(o, name)
+  local book = self.moveBook[tostring(o.class or o.name or o.id)]
+  local e = book and book[name]
+  if not e then return 1 end
+  return (e.hit + 1) / (e.n + 1)
+end
+
+-- Seconds they stay stunned from here, as far as it can be told: from the
+-- time our last hit landed and what that hit does (Brain.TIMING, move data).
+function Brain:_stunLeft(tgt, now)
+  if tgt.ragdolled then return 0 end
+  local m = tgt._m
+  local e = m and m.stunEnd
+  if e and e > now then return e - now end
+  if tgt.stunned then return 0.3 end
+  return 0
+end
+
+-- A new punch or move goes in the air. The one before it stays open until
+-- its own verdict is in (at the pace of a string a punch is thrown before the
+-- last one's damage can show).
+function Brain:_newTry(t)
+  local old = self.hitTry
+  if old and not old.judged then
+    local older = self.hitOld
+    if older and not older.judged then older.judged = true end   -- three in the air: the oldest goes uncounted
+    self.hitOld = old
+  end
+  self.hitTry = t
+end
+
+-- The try of ours whose hit was due when something of theirs began at `start`.
+function Brain:_tryAt(id, start, lat)
+  for pass = 1, 2 do
+    local h = self.hitTry
+    if pass == 2 then h = self.hitOld end
+    if h and h.id == id and start - h.t > -0.01 and start - h.t < lat + h.wind + 0.45
+       and h.d <= self.kit.m1Range + 1.5 then
+      return h
+    end
+  end
+  return nil
+end
+
+-- PUNCH, CHECK, PUNCH. May another punch be thrown at this player?
+--   * our last verdict was a hit (their health dropped), or the host says
+--     they are stunned: yes, the string goes on at full pace
+--   * nothing confirmed: the opening two go out. After that every punch
+--     waits for the verdict on the one before it, and while nothing lands
+--     the pace drops (0.5 s between probes, then 0.6 ... 0.9 s). After
+--     misses the probe also has to be well inside reach where they will be.
+--     The 4th punch of a string (the one that stuns whoever throws it at
+--     nothing) is never thrown unconfirmed.
+--   * the first probe that lands puts the full combo back
+-- Returns ok, the reason when not, and true when the punch is a lone probe.
+function Brain:_punchOK(me, tgt, now, lat)
+  local cfg, kit = self.cfg, self.kit
+  local m = tgt._m
+  if not cfg.confirmHits or not m or tgt.hp == nil then return true end
+  -- stunned, or stuck in the end lag of something that missed: an opening
+  -- is always punched
+  if tgt.stunned or tgt.recovering then return true end
+  local dry = m.dry or 0
+  if dry > 0 and now - (m.dryT or -100) > 3 then dry = 0; m.dry = 0 end   -- old news
+  if dry == 0 and now - (m.hitByMeT or -100) < 0.9 then return true end
+  local fly = 0
+  local h = self.hitTry
+  if h and h.id == tgt.id and not h.judged and not h.skill then fly = fly + 1 end
+  h = self.hitOld
+  if h and h.id == tgt.id and not h.judged and not h.skill then fly = fly + 1 end
+  local live = now - self.lastM1 <= kit.comboReset
+  if self.combo >= 3 and live then
+    if fly > 0 then return false, "checking the last punch landed" end
+    return false, "not throwing the finisher at nothing"
+  end
+  local freeN = cfg.freePunches or 2
+  if dry + fly < freeN then return true end
+  if fly > 0 and cfg.probeWait ~= false then return false, "checking the last punch landed" end
+  local gap = (cfg.probeGap or 0.5) + (cfg.probeGrow or 0.1) * math.min(dry - freeN, 4)
+  if now - self.lastM1 < gap then
+    return false, "the last " .. dry .. " punches didn't land: taking a look before the next"
+  end
+  if m.dryKind == "miss" then
+    local px, pz = self:_predict(tgt, m, lat + (kit.m1Windup or 0.12))
+    if hyp(px - me.pos.x, pz - me.pos.z) > kit.m1Range - 0.5 then
+      return false, "they keep slipping out of reach: getting closer first"
+    end
+  end
+  return true, nil, true
 end
 
 -- LIVE LEARNING. Five times a second, for everyone within 14 studs, what the
@@ -2280,6 +3124,7 @@ function Brain:_hostile(o, now)
   if o.attacking then return true end
   local m = o._m
   if not m then return false end
+  if now < (m.hostileUntil or -100) then return true end
   if now - (m.lastHitMeT or -100) < 6 then return true end
   local b = m.beats
   if b and b[#b] and now - b[#b] < 4 and (o._facing or 0) > 0.2 then return true end
@@ -2333,15 +3178,23 @@ function Brain:_perceive(snap, me, now)
             m.kit = o.kit
             local list = o._kit.moves or {}
             if o.awakened and o._kit.awakened then list = o._kit.awakened end
+            local kc, kr = false, false
             for j = 1, #list do
-              if list[j].counter then m.hasCounter = true end
-              if list[j].reflects then m.reflects = true end
+              if list[j].counter then kc = true end
+              if list[j].reflects then kr = true end
             end
+            m.hasCounter = kc or m.sawCounter == true
+            m.reflects = kr
           end
-          self:_judgeHit(o, m, now, self.lat or 0, false)
+          self:_judgeHit(o, m, now, self.lat or 0)
           self:_vet(o, m, me, now, self.lat or 0)
           if snap.guessing then
-            if now - (m.hitByMeT or -100) < 0.4 and not o.ragdolled then
+            -- (a move known for sure that has armor, or that began after our
+            -- hit, is not erased by that hit: armor means the punch did
+            -- damage and stopped nothing)
+            local through = o.attacking and o.actionSure
+                            and (o.attackArmor or (o.actionT or -100) > (m.hitByMeT or -100))
+            if now < (m.stunEnd or -100) and not o.ragdolled and not through then
               o.stunned = true
               o.attacking, o.attackKind = false, nil
             elseif (m.noDmg or 0) >= 2 and (m.noDmg or 0) <= 5 and now - (m.noDmgT or -100) < 1.0
@@ -2408,7 +3261,13 @@ function Brain:_trackDamage(me, foes, now)
       local o = foes[i]
       if o._d < 14 and o.attacking and o._facing > 0.2 then culprit = o; break end
     end
-    if not culprit then culprit = foes[1] end
+    self.hitMeT = now
+    if not culprit then
+      -- (not on whoever happens to be nearest: a shot that lands after its
+      -- animation, an effect or a fall made a passer-by the target)
+      local c = foes[1]
+      if c and (c.id == self.targetId or (c._d < 8 and (c._facing or 0) > 0.2)) then culprit = c end
+    end
     if culprit then
       culprit._m.dmgToMe = culprit._m.dmgToMe + loss
       culprit._m.lastHitMeT = now
@@ -2770,8 +3629,7 @@ function Brain:_m1(it, now)
   self.lastM1 = now
   local ht = self._tgt
   if ht and ht._d then
-    self:_judgeHit(ht, ht._m, now, self.lat or 0, true)
-    self.hitTry = { id = ht.id, t = now, d = ht._d, wind = self.kit.m1Windup or 0.12, hp = ht.hp }
+    self:_newTry({ id = ht.id, t = now, d = ht._d, wind = self.kit.m1Windup or 0.12, hp = ht.hp, n = self.combo + 1 })
   end
   self.combo = self.combo + 1
   if self.combo >= (self.kit.comboLength or 4) then
@@ -2809,7 +3667,8 @@ function Brain:_useSkill(it, me, slot, moves, aimX, aimZ, why, force)
     self.stats.unsafeSkips = (self.stats.unsafeSkips or 0) + 1
     return false
   end
-  if self:_friendInWay(me, mv.range or 8, aimX, aimZ) then
+  -- (a counter stance or a toggle hits nobody: a friend nearby doesn't hold it)
+  if not mv.counter and not mv.buff and self:_friendInWay(me, mv.range or 8, aimX, aimZ) then
     self.stats.friendHolds = (self.stats.friendHolds or 0) + 1
     return false
   end
@@ -2826,8 +3685,9 @@ function Brain:_useSkill(it, me, slot, moves, aimX, aimZ, why, force)
   self.lastSkill = { slot = slot, key = mv.key, t = self.now }
   local ht = self._tgt
   if ht and ht._d and not mv.counter and ht._d <= (mv.range or 8) + 1 then
-    self.hitTry = { id = ht.id, t = self.now, d = math.min(ht._d, self.kit.m1Range), wind = (mv.windup or 0.2) + 0.3,
-                    hp = ht.hp, skill = true }
+    self:_newTry({ id = ht.id, t = self.now, d = math.min(ht._d, self.kit.m1Range), wind = (mv.windup or 0.2) + 0.3,
+                   hp = ht.hp, skill = true, kind = "move", name = mv.name, stunT = mv.stunT,
+                   anim = mv.anim, leaves = mv.leaves })
   end
   self.stats.skill = self.stats.skill + 1
   if aimX then
@@ -2917,7 +3777,7 @@ function Brain:_traits(o)
   for i = 1, #list do
     local mv = list[i]
     if mv.projectileSpeed or mv.ranged or mv.poke then shots = shots + 1 end
-    if mv.grab or mv.unblockable then breaks = breaks + 1 end
+    if mv.grab or mv.unblockable or mv.breaksGuard then breaks = breaks + 1 end
     if mv.gap then gaps = gaps + 1 end
     if mv.counter then counter = true end
   end
@@ -2966,6 +3826,159 @@ function Brain:_ultReady(me, now)
 end
 
 --------------------------------------------------------------------------------
+-- FREE CHOICE. No script. With them in reach, every moment is a choice
+-- between the next punch and each move that is ready, and the one worth most
+-- is taken:
+--     chance it lands  x  the damage it does  x  how it has done on this player
+--   * chance: while they are stunned by a hit of ours, a move that comes out
+--     before that stun ends (its startup plus half the ping against the time
+--     the stun has left) lands for sure. One that comes out later only lands
+--     if they don't answer it: what this player usually does (guards, slips)
+--     sets that chance.
+--   * damage: each move's own (Brain.MOVE_DATA), more if it keeps them there
+--     for further punches, more again if it finishes them.
+--   * record: a move that has missed on this player counts for less (_trust).
+-- The character's style only leans the choice (kit.prior): its strings are
+-- options, not orders. Returns slot, aim x, aim z, text for the label.
+--------------------------------------------------------------------------------
+function Brain:_choose(me, tgt, moves, now, lat, stunLeft)
+  local cfg, kit = self.cfg, self.kit
+  local m = tgt._m
+  if not cfg.useSkills or not m then return nil end
+  local rt = nil
+  if cfg.rateThem and m.prof then rt = self:_rate(m.prof) end
+  local prior, links = kit.prior, kit.links
+  if moves == kit.awakened and moves ~= kit.moves then prior, links = kit.priorAwk, kit.linksAwk
+  elseif tgt.ragdolled and kit.downPrior then prior = kit.downPrior end       -- a body on the ground: the style's own order for that
+  local best, bestV, bestP, bx, bz = nil, 0, 0, nil, nil
+  local notes = {}
+  for slot = 1, #moves do
+    local mv = moves[slot]
+    if mv and not mv.counter and not mv.buff and self:_isReady(mv.key, me)
+       and tgt._d <= (mv.range or 8) + 0.5 and tgt._d >= (mv.minRange or 0) then
+      local p0, px, pz = self:_weigh(me, tgt, mv, lat)
+      local p = p0
+      -- when it would reach them: the measured delay from our press to our
+      -- character starting it (half the ping until that has been measured),
+      -- then the move's own startup
+      local arrive = (self.inLag or lat * 0.5) + (mv.startup or mv.windup or 0.2)
+      if tgt.ragdolled then
+        p = mv.hitsRagdoll and 0.9 or 0.05
+      elseif stunLeft > 0 and arrive <= stunLeft + 0.05 then
+        p = 0.95                                 -- out before their stun ends: it can't be answered
+      elseif stunLeft > 0 and links and links[slot] and m.hitKind ~= "move" then
+        p = 0.9                                  -- the character's own follow-up to punches (the stun figure is an estimate)
+      else
+        -- they are free by the time it comes out: it lands if they let it
+        local escape = 0.45
+        if rt and rt.kind ~= "unknown" then
+          local guards = rt.blocks
+          if mv.unblockable or mv.breaksGuard or mv.grab then guards = 0 end
+          escape = clamp(0.2 + rt.dodges + guards, 0.1, 0.9)
+        end
+        p = math.min(p0, 1 - escape)
+        if tgt.recovering then p = math.max(p, math.min(p0, 0.8)) end   -- stuck in their own end lag
+      end
+      local dmg = mv.dmg or 12
+      local v = p * dmg * self:_trust(tgt, mv.name)
+      if mv.leaves == "stun" then v = v + p * 2 * (kit.m1Dmg or 3.5)         -- it keeps them there: punches follow
+      elseif not mv.far then v = v + p * (kit.m1Dmg or 3.5) end              -- they end up next to us
+      if not tgt.blocking and mv.dmgFar and tgt._d > 9 then v = v - p * (dmg - mv.dmgFar) end   -- weaker from range
+      -- one step ahead: what it sets up. A move that leaves them standing
+      -- stunned or down beside us is worth part of the best thing that can
+      -- follow (anything after a stun; after a launch or a knockdown only a
+      -- move that hits a body).
+      if not mv.far and (not tgt.hp or dmg < tgt.hp) then
+        local nextV = 0
+        for s2 = 1, #moves do
+          local m2 = moves[s2]
+          if m2 and s2 ~= slot and not m2.counter and not m2.buff and self:_isReady(m2.key, me) then
+            local p2 = 0.05
+            if mv.leaves == "stun" then p2 = 0.85 elseif m2.hitsRagdoll then p2 = 0.8 end
+            local v2 = p2 * (m2.dmg or 12) * self:_trust(tgt, m2.name)
+            if v2 > nextV then nextV = v2 end
+          end
+        end
+        v = v + p * 0.8 * nextV
+      end
+      if tgt.hp and dmg >= tgt.hp then v = v * 1.5 end                       -- it finishes them
+      if prior and prior[slot] then v = v * (1 + prior[slot]) end
+      v = v - (1 - p) * (mv.lock or 1) * 2                                   -- missing it costs its end lag
+      notes[#notes + 1] = mv.name .. " " .. floor(p * 100 + 0.5) .. "% x" .. floor(dmg + 0.5)
+      if v > bestV then best, bestV, bestP, bx, bz = slot, v, p, px, pz end
+    end
+  end
+  if #notes > 0 then
+    self.thought = { t = now, text = table.concat(notes, ", ") }
+    self.stats.thoughts = (self.stats.thoughts or 0) + 1
+  end
+  -- against simply punching on: a punch is worth its damage, nearly for sure
+  if best and bestP >= (cfg.chooseMin or 0.45) and bestV > 0.9 * (kit.m1Dmg or 3.5) then
+    if self.thought then self.thought.text = self.thought.text .. " -> " .. moves[best].name end
+    return best, bx, bz, moves[best].name .. ": " .. floor(bestP * 100 + 0.5) .. "% to land, "
+                           .. floor((moves[best].dmg or 12) + 0.5) .. " damage"
+  end
+  if self.thought and #notes > 0 then self.thought.text = self.thought.text .. " -> punch" end
+  return nil
+end
+
+-- One moment of the close fight, chosen freely. True when it acted or is
+-- deliberately waiting (the label says which).
+function Brain:_flow(it, me, tgt, moves, now, lat)
+  local cfg, kit = self.cfg, self.kit
+  local m = tgt._m
+  local stunLeft = self:_stunLeft(tgt, now)
+  local conf = stunLeft > 0
+  local live = now - self.lastM1 <= kit.comboReset
+  local thrown = 0
+  if live then thrown = self.combo end
+  local landed = 0
+  if m.strT and now - m.strT <= kit.comboReset then landed = m.strHits or 0 end
+  local need = kit.punchesFirst or cfg.punchesFirst or 2
+  local stringDone = now < (self.ready.m1string or 0) or thrown >= math.max(3, need)
+  it._desired = 2.2
+  -- a move: once enough punches have landed, or when the string can't go on
+  if (conf and (landed >= need or stringDone))
+     or (not conf and stringDone and not tgt.attacking and (m.dry or 0) < 2) then
+    local slot, px, pz, note = self:_choose(me, tgt, moves, now, lat, stunLeft)
+    if slot and self:_useSkill(it, me, slot, moves, px, pz, "chosen", true) then
+      self.stats.chosen = (self.stats.chosen or 0) + 1
+      self:_setState(it, "COMBO", note)
+      return true
+    end
+  end
+  -- a punch
+  local ok, why, probe = self:_punchOK(me, tgt, now, lat)
+  if not ok then
+    it._desired = 1.8
+    self:_setState(it, "CHECK", why)
+    return true
+  end
+  if tgt._d <= kit.m1Range + 0.8 and self:_canM1(now) then
+    if thrown >= 3 and cfg.safeFourth and not tgt.stunned then
+      -- the 4th punch stuns whoever throws it at nothing: only where they will be
+      local px, pz = self:_predict(tgt, m, lat + (kit.m1Windup or 0.12))
+      if hyp(px - me.pos.x, pz - me.pos.z) > kit.m1Range + 0.2 then
+        self.stats.fourthsHeld = (self.stats.fourthsHeld or 0) + 1
+        self:_setState(it, "CHECK", "the 4th punch would miss: letting the string go")
+        return true
+      end
+    end
+    self:_m1(it, now)
+    if probe then self.stats.probes = (self.stats.probes or 0) + 1 end
+  end
+  if probe then
+    it._desired = 1.8
+    self:_setState(it, "CHECK", "one punch, then a look: the last " .. tostring(m.dry or 0) .. " didn't land")
+  elseif conf then
+    self:_setState(it, "COMBO", "punch " .. tostring(math.min(thrown + 1, 4)) .. ": they are stunned for " .. floor(stunLeft * 100 + 0.5) / 100 .. " s more")
+  else
+    self:_setState(it, "PRESSURE", "punching")
+  end
+  return true
+end
+
+--------------------------------------------------------------------------------
 -- COMBO ROUTES
 --------------------------------------------------------------------------------
 -- Picks the combo route that its cooldowns can actually finish. A route whose
@@ -2989,23 +4002,52 @@ function Brain:_routeFor(me, evasiveUp)
     end
     return nil
   end
+  -- A combo that failed on this player once is dumped: not tried on them
+  -- again for a while (they have its answer; the others get their turn).
+  local tg = self._tgt
+  local key = tostring(tg and (tg.class or tg.name or tg.id) or "?")
+  local failed = self.routeFail[key]
+  local function dumped(name)
+    local t = failed and failed[name]
+    return cfg.dumpFailed and t ~= nil and self.now - t < (cfg.routeFailTime or 25)
+  end
   if me.awakened then
-    if routes.awakened and ready(firstSkill(routes.awakened), kit.awakened) then return "awakened" end
+    if routes.awakened and not dumped("awakened") and ready(firstSkill(routes.awakened), kit.awakened) then return "awakened" end
     return "short"
   end
-  if cfg.expEnemyModel and not evasiveUp and routes.dump and ready(firstSkill(routes.dump), kit.moves) then return "dump" end
+  -- the full combo: when they can't escape it (evasive down), or against
+  -- someone rated a weak defender
+  local weak = cfg.rateThem and tg ~= nil and tg._m ~= nil and tg._m.prof ~= nil and self:_rate(tg._m.prof).kind == "weak"
+  if ((cfg.expEnemyModel and not evasiveUp) or weak) and routes.dump and not dumped("dump")
+     and ready(firstSkill(routes.dump), kit.moves) then
+    return "dump"
+  end
   -- Which string? The ones available now, in the style's order; once each has
   -- been tried on this opponent, mostly the one that has taken the most
   -- health off them, with the odd try of the others in case they adapt.
   local options = {}
-  if cfg.useStyle and routes.bnb and ready(firstSkill(routes.bnb), kit.moves) then options[#options + 1] = "bnb" end
-  if cfg.useTechs and kit.twisted and routes.twisted and self:_isReady("front", me) then
+  if cfg.useStyle and routes.bnb and not dumped("bnb") and ready(firstSkill(routes.bnb), kit.moves) then options[#options + 1] = "bnb" end
+  if cfg.useTechs and kit.twisted and routes.twisted and not dumped("twisted") and self:_isReady("front", me) then
     local tw = routes.twisted
     for i = 1, #tw do
       if tw[i][1] == "skill" and ready(tw[i], kit.moves) then options[#options + 1] = "twisted"; break end
     end
   end
-  if cfg.useDownslam and routes.slam and ready(firstSkill(routes.slam), kit.moves) then options[#options + 1] = "slam" end
+  if cfg.useDownslam and routes.slam and not dumped("slam") and ready(firstSkill(routes.slam), kit.moves) then options[#options + 1] = "slam" end
+  -- They are low: the saved string, the one that has taken the most off this
+  -- player so far. No experiments now.
+  if cfg.learnRoutes and #options >= 1 and tg and tg.hp and tg.maxHp and tg.hp <= 0.3 * tg.maxHp then
+    local book = self.routeBook[key] or {}
+    local bestN, bestV = nil, 0
+    for i = 1, #options do
+      local e = book[options[i]]
+      if e and e.n >= 1 and e.dmg > bestV then bestN, bestV = options[i], e.dmg end
+    end
+    if bestN then
+      self.stats.savedPicks = (self.stats.savedPicks or 0) + 1
+      return bestN
+    end
+  end
   if cfg.learnRoutes and #options >= 2 and self._tgt then
     local book = self.routeBook[tostring(self._tgt.class or self._tgt.name or self._tgt.id)] or {}
     local total = 0
@@ -3024,15 +4066,23 @@ function Brain:_routeFor(me, evasiveUp)
     return bestN
   end
   if options[1] then return options[1] end
-  if cfg.useTechs and kit.twisted and routes.twisted and self:_isReady("front", me) then
-    local tw = routes.twisted
-    for i = 1, #tw do
-      if tw[i][1] == "skill" and ready(tw[i], kit.moves) then return "twisted" end
-    end
-  end
-  -- downslam into a move that hits downed targets
-  if cfg.useDownslam and routes.slam and ready(firstSkill(routes.slam), kit.moves) then return "slam" end
   return "short"
+end
+
+-- A combo that failed (its hits stopped landing, or they got a guard up in
+-- the middle of it) is written down against that player.
+function Brain:_failRoute(r, tgt, now)
+  if not self.cfg.dumpFailed or not r or r.name == "short" or r.name == "breaker" then return end
+  if r.i <= (r.first or 1) then return end      -- it never got going: nothing learned about it
+  local key = tostring(tgt.class or tgt.name or tgt.id)
+  local f = self.routeFail[key]
+  if not f then
+    f = {}
+    self.routeFail[key] = f
+  end
+  f[r.name] = now
+  self.stats.routesDumped = (self.stats.routesDumped or 0) + 1
+  self:_log("route", tostring(r.name) .. " failed on " .. tostring(tgt.name) .. ": dumped")
 end
 
 -- LEARNING THE OPPONENT. Every combo is scored by the health it took off
@@ -3044,6 +4094,7 @@ function Brain:_scoreRoute(tgt)
   if not rec then return end
   self.routeRec = nil
   if not tgt or tgt.id ~= rec.id or tgt.hp == nil or rec.hp == nil then return end
+  if not rec.deep then return end     -- dropped on its opening punches: the route itself was never tried
   local dealt = clamp(rec.hp - tgt.hp, 0, 60)
   local key = tostring(tgt.class or tgt.name or tgt.id)
   local book = self.routeBook[key]
@@ -3064,7 +4115,18 @@ function Brain:_startRoute(name, tgt, now)
   self:_scoreRoute(tgt)
   self.routeRec = { name = name, id = tgt.id, hp = tgt.hp, t = now }
   local steps = self.kit.routes[name] or self.kit.routes.short
-  self.route = { name = name, steps = steps, i = 1, t = now, id = tgt.id, stepT = now,
+  -- The game counts the string, not the route: with punches of this string
+  -- already thrown, the route starts that many punches in, so its 4th punch
+  -- (the uppercut, the slam) is the game's 4th and not a plain finisher.
+  local first = 1
+  if self.combo > 0 and now - self.lastM1 <= self.kit.comboReset then
+    local c = self.combo
+    while c > 0 and steps[first] and steps[first][1] == "m1" and steps[first + 1] do
+      first = first + 1
+      c = c - 1
+    end
+  end
+  self.route = { name = name, steps = steps, i = first, first = first, t = now, id = tgt.id, stepT = now,
                  intoBlock = name == "slambreak" }   -- M1s into a guard on purpose: the slam breaks it
   self.stats.routes = self.stats.routes + 1
   if name == "dump" then self.stats.dumps = self.stats.dumps + 1 end
@@ -3091,8 +4153,10 @@ function Brain:_runRoute(it, me, tgt, moves, free, now, lat)
   local r = self.route
   local cfg, kit = self.cfg, self.kit
   if not r then return "abort" end
-  if tgt.id ~= r.id or now - r.t > 9 or (tgt._d > 14 and not tgt.ragdolled) or r.i > #r.steps
-     or now - r.stepT > 1.6 then
+  -- (the step timer doesn't run while our own move is still playing: a move
+  -- with a long animation used to end every string it was part of)
+  if tgt.id ~= r.id or now - r.t > 14 or (tgt._d > 14 and not tgt.ragdolled) or r.i > #r.steps
+     or now - math.max(r.stepT, self.lockUntil) > 1.6 then
     self.route = nil
     return "abort"
   end
@@ -3101,26 +4165,49 @@ function Brain:_runRoute(it, me, tgt, moves, free, now, lat)
   if not free then return "busy" end
   local st = r.steps[r.i]
   local kind = st[1]
-  -- HIT CONFIRMATION. A combo only goes on while it is actually landing.
-  -- Landing = their health dropped from our hit a moment ago, or the host
-  -- says they are stunned / down / in end lag. The first two punches are
-  -- thrown regardless (that is how a string starts); from the third step
-  -- on, and before every jump, slam, uppercut, dash or move, a hit has to
-  -- have landed, or the combo is dropped and the fight is read afresh.
-  -- (A guard break is thrown into a guard on purpose and is exempt.)
-  if cfg.confirmHits and not r.intoBlock and r.name ~= "breaker" then
+  if not cfg.useDownslam then
+    -- jump strings are switched off: the jump is skipped, its punches are plain ones
+    if kind == "jump" then
+      r.i = r.i + 1
+      r.stepT = now
+      return "busy"
+    end
+    if kind == "m1jump" or kind == "slam" or kind == "upper" then kind = "m1" end
+  end
+  -- HIT CONFIRMATION. A combo only goes on while it is actually landing:
+  -- every punch waits on the verdict of the one before it (_punchOK), and a
+  -- jump, slam, uppercut, dash or move is only thrown when the last verdict
+  -- was a hit (their health dropped) or the host says they are stunned or
+  -- down. A guard break thrown into a raised guard is exempt: its punches
+  -- are meant to land on the guard.
+  local exempt = r.name == "breaker" or (r.intoBlock and (tgt.blocking or r.name == "getup"))
+  if cfg.confirmHits and not exempt and tgt.hp ~= nil and kind ~= "wait" then
     local m = tgt._m
-    local hitT = m and m.hitByMeT or -100
-    local landing = tgt.stunned or tgt.ragdolled or tgt.recovering or now - hitT < 0.9
-    local pending = self.hitTry ~= nil and not self.hitTry.judged and now - self.hitTry.t < lat + 0.45
-    local commit = kind ~= "m1" and kind ~= "wait"
-    if (commit or r.i >= 3) and r.i > 1 and not landing and not (kind == "m1" and pending) then
+    local sure = tgt.stunned or tgt.ragdolled
+                 or (m ~= nil and (m.dry or 0) == 0 and now - (m.hitByMeT or -100) < 0.9)
+    local ok, why = true, nil
+    if kind == "m1" then
+      ok, why = self:_punchOK(me, tgt, now, lat)
+    elseif r.i > 1 and not sure then
+      ok = false
+      local h = self.hitTry
+      if h and h.id == tgt.id and not h.judged then why = "checking the last punch landed" end
+    end
+    if not ok then
+      if why == "checking the last punch landed" then
+        self:_setState(it, "CHECK", why)
+        return "busy"
+      end
       self.route = nil
       self.stats.combosDropped = (self.stats.combosDropped or 0) + 1
-      self.dropT = now
-      self:_setState(it, "PRESSURE", "combo dropped: the hits aren't landing")
+      self:_failRoute(r, tgt, now)
+      self:_setState(it, "CHECK", "combo dropped: " .. tostring(why or "the hits aren't landing"))
       return "abort"
     end
+  end
+  if (kind ~= "m1" and kind ~= "wait") or r.i >= 3 then
+    local rec = self.routeRec
+    if rec and rec.name == r.name then rec.deep = true end
   end
   if kind == "wait" then
     if now - r.stepT >= st[2] then
@@ -3175,6 +4262,7 @@ function Brain:_runRoute(it, me, tgt, moves, free, now, lat)
     if tgt.blocking and not tgt.stunned and not tgt.ragdolled and not r.intoBlock then
       -- they got their guard up mid-route: stop feeding the block
       self.route = nil
+      self:_failRoute(r, tgt, now)
       return "abort"
     end
     if tgt.ragdolled then
@@ -3339,6 +4427,12 @@ function Brain:_defend(it, me, foes, threat, free, now, lat)
       end
       if wx == 0 and wz == 0 then wx, wz = -fz * self.strafeSign, fx * self.strafeSign end
       local d = relDir(fx, fz, wx, wz)
+      if (d == "front" or d == "back") and self:_isReady("front", me) then
+        -- the way out is ahead or behind (a shot crossing our line): a side dash would run along its path
+        self:_dash(it, d, "front", cfg.frontDashCooldown)
+        self:_setState(it, "EVADE", d .. " dash out of a " .. threat.kind)
+        return true
+      end
       if d == "front" or d == "back" then
         if self.strafeSign > 0 then d = "right" else d = "left" end
       end
@@ -3405,8 +4499,7 @@ function Brain:_defend(it, me, foes, threat, free, now, lat)
     self.stats.slamsRead = (self.stats.slamsRead or 0) + 1
     local sSlot, sMove = nil, nil
     if cfg.autoCounter and free then sSlot, sMove = self:_roleReady(me, "counter") end
-    if sSlot then
-      self:_useSkill(it, me, sSlot, me.awakened and kit.awakened or kit.moves, nil, nil, "counter")
+    if sSlot and self:_useSkill(it, me, sSlot, me.awakened and kit.awakened or kit.moves, nil, nil, "counter", true) then
       self.stats.counter = self.stats.counter + 1
       self:_setState(it, "COUNTER", sMove.name .. " vs their downslam")
       return true
@@ -3485,6 +4578,32 @@ function Brain:_defend(it, me, foes, threat, free, now, lat)
     return true
   end
 
+  -- JUST UP. For half a second after standing up nothing can stun us (TSB's
+  -- get-up immunity): their punches don't stop ours, so we punch.
+  if self.waking and threat.kind == "melee" and rsrc and rsrc.action == "m1" and rsrc == self._tgt
+     and not self.hurt and (rsrc._d or 99) <= kit.m1Range + 0.8 then
+    self.stats.wakePunches = (self.stats.wakePunches or 0) + 1
+    self.blocking = false
+    return false
+  end
+
+  -- DODGE FIRST. The first swing of a string, seen coming, with a side dash
+  -- in hand: step out of it instead of standing in it. It hits air, they are
+  -- stuck in its end lag, and the forward dash back in lands first. The rest
+  -- of a string (and no side dash) gets the counter or the guard below.
+  if cfg.dodgeFirst and threat.kind == "melee" and rsrc and rsrc._ux and not self.blocking
+     and cfg.autoDash and free and self:_isReady("side", me) then
+    local sw = rsrc._m and rsrc._m.swing
+    if sw == nil or sw.n == nil or sw.n <= 1 or self.hurt then
+      local dd = self:_sideFor(it, me, rsrc)
+      self:_dash(it, dd, "side", cfg.sideDashCooldown)
+      self.route = nil
+      self.stats.swingDodges = (self.stats.swingDodges or 0) + 1
+      self:_setState(it, "EVADE", "side dash out of their swing")
+      return true
+    end
+  end
+
   -- melee / ult / anticipated: counter if we can, else hold block
   local cSlot, cMove = nil, nil
   local readOk = threat.kind ~= "anticipated" or (cfg.counterReads and (threat.pAtk or 0) >= 0.72)
@@ -3503,8 +4622,7 @@ function Brain:_defend(it, me, foes, threat, free, now, lat)
   if readOk and threat.kind ~= "ult" and cfg.autoCounter and free then
     cSlot, cMove = self:_roleReady(me, "counter")
   end
-  if cSlot then
-    self:_useSkill(it, me, cSlot, me.awakened and kit.awakened or kit.moves, nil, nil, "counter")
+  if cSlot and self:_useSkill(it, me, cSlot, me.awakened and kit.awakened or kit.moves, nil, nil, "counter", true) then
     self.stats.counter = self.stats.counter + 1
     self.blocking = false
     self:_setState(it, "COUNTER", cMove.name .. " vs " .. tostring(threat.src and threat.src.name or "attack"))
@@ -3593,7 +4711,13 @@ function Brain:_poke(it, me, tgt, lat, minD, why, intoBlock)
   for i = 1, #slots do
     local mv = kit.moves[slots[i]]
     local bounced = reflect and mv.projectileSpeed and not mv.uncounterable
-    if tgt._d >= minD and tgt._d <= mv.range and (intoBlock or not tgt.blocking or mv.unblockable)
+    -- (a shot is only thrown between the distances its style gives it; a
+    -- style that lists none for it doesn't shoot it from range at all)
+    local band = kit.band and kit.band[slots[i]]
+    local inBand = true
+    if band then inBand = tgt._d >= band[1] and tgt._d <= band[2]
+    elseif kit.style and kit.style.approach then inBand = false end
+    if inBand and tgt._d >= minD and tgt._d <= mv.range and (intoBlock or not tgt.blocking or mv.unblockable)
        and not bounced and self:_isReady(mv.key, me) then
       local ok, px, pz = self:_gate(me, tgt, mv, lat)
       if ok then self:_useSkill(it, me, slots[i], kit.moves, px, pz, why) end
@@ -3669,7 +4793,7 @@ function Brain:_trap(it, me, tgt, free, now, lat)
     tr.wasDown = true
     it._desired = 2.2
     local slot, mv = nil, nil
-    if free and cfg.useSkills then slot, mv = self:_roleReady(me, "otg") end
+    if free and cfg.useSkills then slot, mv = self:_roleReady(me, "otg", d) end
     if slot then
       local px, pz = self:_predict(tgt, tgt._m, lat + mv.windup)
       self:_useSkill(it, me, slot, me.awakened and kit.awakened or kit.moves, px, pz, "trap: hit them while down")
@@ -3763,7 +4887,12 @@ function Brain:_trap(it, me, tgt, free, now, lat)
     self:_setState(it, "TRAP", "stringing")
     return
   end
-  if cfg.useDownslam and not me.awakened and now >= (self.ready.m1string or 0) then
+  local pok, pwhy, probe = self:_punchOK(me, tgt, now, lat)
+  if not pok then
+    self:_setState(it, "TRAP", pwhy)
+    return
+  end
+  if cfg.useDownslam and not me.awakened and not probe and now >= (self.ready.m1string or 0) then
     local moves = kit.moves
     -- an extender is ready and they're open: bridge two strings with it
     local useExt = false
@@ -3837,9 +4966,47 @@ function Brain:_approach(it, me, tgt, free, now, lat, moves, tactic)
     local closing = -(tgt._m.vx * tgt._ux + tgt._m.vz * tgt._uz)
     if closing > 4 then eta = math.max(d - self.kit.m1Range - 1, 0) / closing end
   end
+  -- knocked away and still down: a move that reaches a body from here
+  if tgt.ragdolled and free and cfg.freeChoice and cfg.useSkills then
+    local cs, cx, cz, note = self:_choose(me, tgt, moves, now, lat, 0)
+    if cs and self:_useSkill(it, me, cs, moves, cx, cz, "on a downed target", true) then
+      self.stats.chosen = (self.stats.chosen or 0) + 1
+      self:_setState(it, "COMBO", note .. " (they are down)")
+      return
+    end
+  end
+  -- THE WAY IN: a forward dash thrown at the right distance. The dash itself
+  -- lands the first hit, and punches into a move follow it (the style's
+  -- "dash" string). Not into a raised guard or a counter stance that can be
+  -- seen. Hurt: only on an opening, or once nothing has happened for a beat.
+  local hpFrac = 1
+  if me.hp and me.maxHp and me.maxHp > 0 then hpFrac = me.hp / me.maxHp end
+  local hurt = hpFrac < (cfg.cautionHp or 0) and not me.awakened and not cfg.punchTrap
+  local opening = tgt.recovering or tgt.stunned or tgt._whiffAge ~= nil or (tgt._facing or 0) < 0.2
+  local wary = hurt and not opening and not impatient
+  if cfg.dashFirst and free and cfg.autoDash and not wary and d >= (cfg.dashMin or 7) and d <= (cfg.dashMax or 18)
+     and not tgt.ragdolled and not (cfg.safeDashIn and (tgt.blocking or tgt.countering))
+     and self:_isReady("front", me) then
+    local px, pz = self:_predict(tgt, tgt._m, lat + 0.15)
+    it.lookAt = { x = px, y = tgt.pos.y, z = pz }
+    self:_dash(it, "front", "front", cfg.frontDashCooldown)
+    self.dashIn = { id = tgt.id, t = now }
+    self.stats.dashIns = (self.stats.dashIns or 0) + 1
+    -- the dash's own hit gets a verdict like any punch
+    self:_newTry({ id = tgt.id, t = now, d = math.min(d, self.kit.m1Range), wind = d / 55 + 0.15, hp = tgt.hp,
+                   skill = true, kind = "dash", stunT = Brain.TIMING.dashStun })
+    self:_setState(it, "APPROACH", "forward dash in: it lands the first hit")
+    return
+  end
+  if wary and d < 14 then
+    it._desired = 9
+    self:_setState(it, "CAUTION", "low health: out of their reach until they slip")
+    return
+  end
   if free and cfg.useSkills then
     local kit = self.kit
     local order = me.awakened and kit.approachAwk or kit.approach
+    local bandOf = me.awakened and kit.bandAwk or kit.band
     local pbChance = aggr
     if not me.awakened and cfg.expEnemyModel and self:_up(tgt._m, "side") and not tgt.stunned and not tgt.recovering then
       pbChance = aggr * 0.3   -- they'd just side dash a raw charge
@@ -3850,9 +5017,17 @@ function Brain:_approach(it, me, tgt, free, now, lat, moves, tactic)
       if mv then
         local blockedOut = mv.poke and not mv.noRoll and tgt.blocking and not mv.unblockable
         local tooClose = (close or eta < (mv.lock or 0.5) + 0.1) and not (mv.noRoll and mv.iframes)
-        if d >= (mv.minRange or 6) and d <= mv.range and not blockedOut and not tooClose and self:_isReady(mv.key, me) then
+        -- the style says at which distances this move lands: only there
+        local band = bandOf and bandOf[slot]
+        local lo, hi = mv.minRange or 6, mv.range
+        if band then
+          lo, hi = band[1], math.min(band[2], mv.range)
+          tooClose = eta < (mv.windup or 0.2) + 0.1
+        end
+        if d >= lo and d <= hi and not blockedOut and not tooClose and self:_isReady(mv.key, me)
+           and (not tgt.ragdolled or mv.hitsRagdoll) then
           local go = true
-          if not mv.noRoll then
+          if not mv.noRoll and not band then
             if mv.gap then go = self.rand() < pbChance else go = self.rand() < tactic.poke * cfg.aggression end
           end
           if go then
@@ -3889,7 +5064,7 @@ function Brain:_approach(it, me, tgt, free, now, lat, moves, tactic)
   -- a raised guard, a counter stance or a counter that is ready.)
   local dashBeaten = cfg.safeDashIn and (tgt.blocking or tgt.countering
                      or (tgt._m.hasCounter and self:_up(tgt._m, "counter") and tgt._facing > 0.3))
-  if free and cfg.autoDash and not dashBeaten and (tactic.name ~= "zone" or not cfg.standoff) and d >= 8 and d <= 20 and self:_isReady("front", me)
+  if not cfg.dashFirst and free and cfg.autoDash and not dashBeaten and (tactic.name ~= "zone" or not cfg.standoff) and d >= 8 and d <= 20 and self:_isReady("front", me)
      and self.rand() < aggr then
     local px, pz = self:_predict(tgt, tgt._m, lat + 0.15)
     it.lookAt = { x = px, y = tgt.pos.y, z = pz }
@@ -3929,6 +5104,7 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
      and not self:_friendNear(me, 12) then
     it.ult = true
     self:_spend("ult", 3)
+    self.ultPressT = now
     self.ultTryAt = now + cfg.ultRetryInterval
     self.lockUntil = now + 1.2
     self.stats.ult = self.stats.ult + 1
@@ -3939,7 +5115,8 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
   end
 
   -- trade check: someone's swing is already coming and lands before ours would
-  if cfg.tradeCheck and cfg.autoBlock and not me.busy then
+  -- (not in the half second after standing up: nothing of theirs can stun us then)
+  if cfg.tradeCheck and cfg.autoBlock and not me.busy and not self.waking then
     local fast = self:_fasterSwing(foes, now, lat)
     if fast then
       self.route = nil
@@ -3959,6 +5136,28 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
   if hpFrac < cfg.retreatHp and not me.awakened and not cfg.punchTrap then
     self.route = nil
     return self:_kite(it, me, tgt, free, now, lat)
+  end
+
+  -- HURT: make room first. With them on top of us, the style's space move
+  -- (the one that pushes them off) comes out before anything else.
+  local hurt = hpFrac < (cfg.cautionHp or 0) and not me.awakened and not cfg.punchTrap
+  self.hurt = hurt
+  if hurt and free and cfg.useSkills and d <= 9 and not tgt.stunned and not tgt.ragdolled
+     and now - (self.spaceT or -100) > 4 then
+    local sp = kit.spaceSlots or {}
+    for i = 1, #sp do
+      local mv = kit.moves[sp[i]]
+      if mv and d <= mv.range and self:_isReady(mv.key, me) then
+        local px, pz = self:_predict(tgt, m, lat + (mv.windup or 0))
+        if self:_useSkill(it, me, sp[i], kit.moves, px, pz, "making room", true) then
+          self.spaceT = now
+          self.route = nil
+          self.stats.spaceMoves = (self.stats.spaceMoves or 0) + 1
+          self:_setState(it, "SPACE", mv.name .. ": low health, pushing them off")
+          return
+        end
+      end
+    end
   end
 
   -- An armored or invincible move (known by its id or name): punches don't
@@ -3988,9 +5187,9 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
   if tgt.countering then
     self.route = nil
     self.stats.counterHolds = (self.stats.counterHolds or 0) + 1
-    it._desired = 10
+    it._desired = 7
     if free and cfg.useSkills and not me.awakened then self:_poke(it, me, tgt, lat, 6, "shoot the counter", true) end
-    self:_setState(it, "BAIT", "they're in counter stance: waiting it out")
+    self:_setState(it, "HOLD", "they're in counter stance: not hitting into it")
     return
   end
 
@@ -4006,7 +5205,7 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
   -- punish recovery / whiffs
   local recent = now - m.lastActionEnd < 0.3 and m.lastEndedAct ~= nil
                  and (ATTACK[m.lastEndedAct] or m.lastEndedAct == "counter")
-  if free and d < 8.5 and not tgt.ragdolled and (tgt.recovering or recent) then
+  if not cfg.freeChoice and free and d < 8.5 and not tgt.ragdolled and (tgt.recovering or recent) and self:_punchOK(me, tgt, now, lat) then
     local r = self:_routeFor(me, evasiveUp)
     self:_startRoute(r, tgt, now)
     self.stats.punishes = self.stats.punishes + 1
@@ -4032,15 +5231,16 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
   end
 
   -- execute a low target
-  if free and cfg.useSkills and tgt.hp and tgt.hp <= 18 and d <= 10 then
+  if free and cfg.useSkills and tgt.hp and tgt.hp <= 18 and d <= 40 then
     local slots = (me.awakened and kit._ra or kit._rn).execute
     for i = 1, #slots do
       local mv = moves[slots[i]]
       if d <= (mv.closeRange or 8) and self:_isReady(mv.key, me) then
         local px, pz = self:_predict(tgt, m, lat + mv.windup)
-        self:_useSkill(it, me, slots[i], moves, px, pz, "execute")
-        self:_setState(it, "EXECUTE", mv.name .. " finisher")
-        return
+        if self:_useSkill(it, me, slots[i], moves, px, pz, "execute") then
+          self:_setState(it, "EXECUTE", mv.name .. " finisher")
+          return
+        end
       end
     end
   end
@@ -4051,8 +5251,16 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
 
   it._desired = 2.2
   if tgt.ragdolled then
+    if free and cfg.freeChoice then
+      local cs, cx, cz, note = self:_choose(me, tgt, moves, now, lat, 0)
+      if cs and self:_useSkill(it, me, cs, moves, cx, cz, "on a downed target", true) then
+        self.stats.chosen = (self.stats.chosen or 0) + 1
+        self:_setState(it, "COMBO", note .. " (they are down)")
+        return
+      end
+    end
     local slot, mv = nil, nil
-    if free then slot, mv = self:_roleReady(me, "otg") end
+    if free then slot, mv = self:_roleReady(me, "otg", d) end
     if slot then
       local px, pz = self:_predict(tgt, m, lat + mv.windup)
       self:_useSkill(it, me, slot, moves, px, pz, "hit them while down")
@@ -4098,6 +5306,21 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
 
   if tgt.blocking or openBreak then
     if free then
+      -- the style's own answers to a guard, best first
+      local gs = kit.guardSlots or {}
+      if cfg.useSkills and not me.awakened then
+        for i = 1, #gs do
+          local gmv = kit.moves[gs[i]]
+          if gmv and d <= gmv.range + 0.5 and self:_isReady(gmv.key, me) then
+            local gx, gz = self:_predict(tgt, m, lat + (gmv.windup or 0))
+            if self:_useSkill(it, me, gs[i], kit.moves, gx, gz, "through their guard", true) then
+              self.stats.guardMoves = (self.stats.guardMoves or 0) + 1
+              self:_setState(it, "GUARDBREAK", gmv.name .. " through their guard")
+              return
+            end
+          end
+        end
+      end
       local br = kit.routes.breaker
       local brSlot = nil
       if br and cfg.useSkills and not me.awakened then
@@ -4121,9 +5344,26 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
       if not gSlot then gSlot, gMv = self:_roleReady(me, "grab", d) end
       if gSlot then
         local px, pz = self:_predict(tgt, m, lat + gMv.windup)
-        self:_useSkill(it, me, gSlot, moves, px, pz, "guard break")
-        self:_setState(it, "GUARDBREAK", gMv.name .. " through their guard")
-        return
+        if self:_useSkill(it, me, gSlot, moves, px, pz, "guard break", true) then
+          self:_setState(it, "GUARDBREAK", gMv.name .. " through their guard")
+          return
+        end
+      end
+      -- anything ready that a guard doesn't stop (awakened sets have these
+      -- without the guard-break role)
+      if cfg.useSkills then
+        for slot = 1, #moves do
+          local mv = moves[slot]
+          if mv and not mv.counter and (mv.unblockable or mv.breaksGuard or mv.grab) and d <= (mv.range or 8) + 0.5
+             and d >= (mv.minRange or 0) and self:_isReady(mv.key, me) then
+            local px, pz = self:_predict(tgt, m, lat + (mv.windup or 0))
+            if self:_useSkill(it, me, slot, moves, px, pz, "through their guard", true) then
+              self.stats.guardMoves = (self.stats.guardMoves or 0) + 1
+              self:_setState(it, "GUARDBREAK", mv.name .. " through their guard")
+              return
+            end
+          end
+        end
       end
       -- every character's own guard break: 3 M1s into the block, jump, slam
       if cfg.useDownslam and kit.routes.slambreak and not me.awakened and now >= (self.ready.m1string or 0)
@@ -4134,6 +5374,7 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
         if now - self.lastM1 <= kit.comboReset then c = self.combo end
         if c >= 3 and kit.routes.getup then
           self:_startRoute("getup", tgt, now)
+          self.route.intoBlock = true
         else
           self:_startRoute("slambreak", tgt, now)
           self.route.i = c + 1
@@ -4149,7 +5390,7 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
         self:_setState(it, "GUARDBREAK", "side dash around their guard")
         return
       end
-      if self:_canM1(now) then self:_m1(it, now) end
+      if self:_canM1(now) and self:_punchOK(me, tgt, now, lat) then self:_m1(it, now) end
     end
     self:_setState(it, "GUARDBREAK", "chipping guard")
     return
@@ -4177,7 +5418,8 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
     if counterUp and not tgt.stunned and not tgt.recovering and now - (self.counterOpenT or -100) > 4 then
       for slot = 1, #moves do
         local mv = moves[slot]
-        if mv and not mv.counter and (mv.grab or mv.projectileSpeed or mv.ranged) and d <= (mv.range or 8)
+        local bounced = m.reflects and mv and mv.projectileSpeed and not mv.uncounterable
+        if mv and not mv.counter and not bounced and (mv.grab or mv.projectileSpeed or mv.ranged) and d <= (mv.range or 8)
            and d >= (mv.minRange or 0) and self:_isReady(mv.key, me) then
           local px, pz = self:_predict(tgt, m, lat + (mv.windup or 0))
           if self:_useSkill(it, me, slot, moves, px, pz, "beats a ready counter", true) then
@@ -4191,7 +5433,31 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
     end
   end
 
+  if free and cfg.freeChoice then
+    self.dashIn = nil
+    self:_flow(it, me, tgt, moves, now, lat)
+    self:_guardIdle(it, me, tgt, now)
+    return
+  end
   if free then
+    -- punch, check, punch: nothing confirmed and two in a row with nothing to
+    -- show -> no string. One probe at a time, each after the last verdict.
+    local ok, why, probe = self:_punchOK(me, tgt, now, lat)
+    if not ok then
+      it._desired = 1.8
+      self:_setState(it, "CHECK", why)
+      self:_guardIdle(it, me, tgt, now)
+      return
+    end
+    if probe then
+      if self:_canM1(now) then
+        self:_m1(it, now)
+        self.stats.probes = (self.stats.probes or 0) + 1
+      end
+      it._desired = 1.8
+      self:_setState(it, "CHECK", "one punch, then a look: the last " .. tostring(m.dry or 0) .. " didn't land")
+      return
+    end
     local r = self:_routeFor(me, evasiveUp)
     local di = self.dashIn
     local dashed = di ~= nil and di.id == tgt.id and now - di.t < 1.2
@@ -4491,6 +5757,51 @@ end
 
 -- Someone other than the target, close, facing us and off to the side or
 -- behind (not next to the target where we can see both).
+-- THE FIELD. While we fight one player, anyone else walking or dashing up on
+-- us from the side or behind, looking at us, is about to hit us in the back.
+-- (Someone standing and watching isn't: it takes closing in.) Returns them.
+function Brain:_sneak(me, tgt, foes, now)
+  local cfg = self.cfg
+  if not cfg.watchBack or not me.look or not fin(me.look.x) or not fin(me.look.z) then return nil end
+  for i = 1, #foes do
+    local o = foes[i]
+    local m = o._m
+    if o ~= tgt and m and o.targetable ~= false and not o.ragdolled and not o.stunned
+       and o._d < (cfg.sneakRange or 11) and (o._facing or 0) > 0.5
+       and (me.look.x * o._ux + me.look.z * o._uz) < 0.25 then
+      local closing = -(m.vx * o._ux + m.vz * o._uz)
+      if closing > 5 or o.action == "dash" or o._d < 5 then
+        m.hostileUntil = now + 6
+        if now - (m.sneakT or -100) > 2.5 then
+          m.sneakT = now
+          return o
+        end
+      end
+    end
+  end
+  return nil
+end
+
+-- Which side to dash to: across the line to the danger, to the side with
+-- room. A wall next to us decides it; otherwise the usual side.
+function Brain:_sideFor(it, me, src)
+  local fx, fz = self:_facing(it, me)
+  local ux, uz = fx, fz
+  if src and src._ux then ux, uz = src._ux, src._uz end
+  local sign = self.strafeSign
+  local w = me.wallDir
+  if w and fin(w.x) and fin(w.z) and (me.wallDist or 99) < 8 then
+    local side = (-uz) * w.x + ux * w.z          -- > 0: the wall is on the "+" side
+    if side > 0.15 then sign = -1 elseif side < -0.15 then sign = 1 end
+  end
+  local wx, wz = -uz * sign, ux * sign
+  local d = relDir(fx, fz, wx, wz)
+  if d == "front" or d == "back" then
+    if sign > 0 then d = "right" else d = "left" end
+  end
+  return d
+end
+
 function Brain:_flanker(me, tgt, foes)
   for i = 1, #foes do
     local o = foes[i]
@@ -4526,9 +5837,7 @@ function Brain:_evasive(it, me, foes, why)
   self.evasiveTry = { t = self.now, n = n }
   if n >= 2 then self:_spend("evasive", cfg.evasiveCooldown) else self:_spend("evasive", 0.7) end
   it.evasive = true
-  local d = "left"
-  if self.strafeSign > 0 then d = "right" end
-  it.evasiveDir = d
+  it.evasiveDir = self:_sideFor(it, me, foes and foes[1] or nil)
   self.stats.evasive = self.stats.evasive + 1
   self:_log("evasive", why)
   self:_setState(it, "RECOVER", why)
@@ -4588,9 +5897,42 @@ function Brain:update(snap, dt)
   if me.maxHp ~= nil and not fin(me.maxHp) then me.maxHp = 100 end
   if type(me.pos.y) ~= "number" or not fin(me.pos.y) then me.pos.y = 0 end
 
+  if self.wasDead then self.ready = {} end           -- a new life: every cooldown starts again
   self.wasDead = false
+  if me.awakened and not self.wasAwake then
+    -- a new awakening: its moves (the one-use ones too) are fresh
+    for k in pairs(self.ready) do
+      if string.sub(tostring(k), 1, 1) == "a" then self.ready[k] = nil end
+    end
+  end
+  self.wasAwake = me.awakened == true
   local lat = self:_latency(snap)
   self.lat = lat
+  self.liveGame = snap.guessing == true
+  -- an awakening press the game didn't take (the bar still reads full and
+  -- nothing happened): each next try waits twice as long, up to 30 s,
+  -- instead of pressing G and standing still for it every 3 s
+  if self.ultPressT then
+    if me.awakened then
+      self.ultPressT, self.ultFails = nil, 0
+    elseif now - self.ultPressT > 2.5 then
+      self.ultFails = (self.ultFails or 0) + 1
+      self.ready.ult = self.ultPressT + math.min(3 * 2 ^ self.ultFails, 30)
+      self.ultPressT = nil
+    end
+  end
+  -- which of our moves the game is showing right now, when the host can see them
+  self.toolsOk = false
+  if type(me.tools) == "table" then
+    local list = self.kit.moves
+    if me.awakened then list = self.kit.awakened end
+    for i = 1, #list do
+      if me.tools[list[i]._tool] or (list[i]._toolAlias and me.tools[list[i]._toolAlias]) then self.toolsOk = true end
+    end
+  end
+  -- the host's own measurement of press-to-action delay, when it has one
+  self.inLag = nil
+  if fin(snap.inputLag) and snap.inputLag > 0 and snap.inputLag < 1 then self.inLag = snap.inputLag end
   self:_confirmPending(me, now, lat)
   -- an evasive counts once we're up again: the cooldown runs from the press
   local ev = self.evasiveTry
@@ -4638,6 +5980,15 @@ function Brain:update(snap, dt)
   if me.ragdolled then
     self.route = nil
     self.blocking = false
+    if not self.wasDown then
+      -- a new knockdown: how many in the last ten seconds
+      if now - (self.downStart or -100) < 10 then self.downN = (self.downN or 0) + 1 else self.downN = 1 end
+      self.downStart = now
+    end
+    self.wasDown = true
+    self.downT = now
+    -- whatever we were doing was cut short: its animation doesn't hold us once we are up
+    if self.lockUntil > now then self.lockUntil = now end
     local near = foes[1] and foes[1]._d < 14
     if cfg.autoEvasive and self:_isReady("evasive", me) and (threat or near or trap) then
       local why = "evasive out of ragdoll"
@@ -4649,10 +6000,26 @@ function Brain:update(snap, dt)
     end
     return self:_finish(it, me, foes, tgt, snap, now)
   end
+  self.wasDown = false
   if me.stunned then
     self.route = nil
+    if self.lockUntil > now then self.lockUntil = now end
     self:_wakeGuard(it, foes, now)
     self:_setState(it, "RECOVER", "stunned")
+    return self:_finish(it, me, foes, tgt, snap, now)
+  end
+  -- UP AGAIN. For half a second after standing up we can't be stunned
+  -- (Brain.TIMING.getUp). Put down twice in a row: use it to get out with a
+  -- side dash, the forward dash back in lands first. Otherwise we punch
+  -- through their punches (see _defend).
+  self.waking = cfg.wakePunch and self.downT ~= nil and now - self.downT < Brain.TIMING.getUp
+  if self.waking and tgt and tgt._d <= self.kit.m1Range + 0.8 then self.blocking = false end   -- up and swinging, not behind the guard
+  if self.waking and free and tgt and cfg.autoDash and tgt._d < 9 and (self.downN or 0) >= 2
+     and self:_isReady("side", me) then
+    self:_dash(it, self:_sideFor(it, me, tgt), "side", cfg.sideDashCooldown)
+    self.downN = 0
+    self.stats.wakeEscapes = (self.stats.wakeEscapes or 0) + 1
+    self:_setState(it, "ESCAPE", "up again: side dash out, they had us down twice")
     return self:_finish(it, me, foes, tgt, snap, now)
   end
 
@@ -4676,6 +6043,7 @@ function Brain:update(snap, dt)
       it.block = false
       self.blocking = false
       self:_spend("ult", 3)
+      self.ultPressT = now
       self.ultTryAt = now + cfg.ultRetryInterval
       self.lockUntil = now + 1.2
       self.stats.ult = self.stats.ult + 1
@@ -4755,6 +6123,49 @@ function Brain:update(snap, dt)
     return self:_finish(it, me, foes, tgt, snap, now)
   end
 
+  -- someone coming up on our back while we fight: don't take it in the back.
+  -- A side dash puts both of them in front; no dash: step out the same way.
+  if tgt and free and cfg.watchBack then
+    local sn = self:_sneak(me, tgt, foes, now)
+    if sn then
+      self.route = nil
+      self.stats.sneaksSeen = (self.stats.sneaksSeen or 0) + 1
+      local who = tostring(sn.name or "someone")
+      if cfg.autoDash and sn._d < 9 and self:_isReady("side", me) then
+        self:_dash(it, self:_sideFor(it, me, sn), "side", cfg.sideDashCooldown)
+        self:_setState(it, "EVADE", who .. " is coming up behind: side dash, both in front")
+      else
+        it._navTarget = tgt
+        it._desired = cfg.flankSpace or 10
+        it.sprint = true
+        self:_setState(it, "REPOSITION", who .. " is coming up behind: getting both in front")
+      end
+      return self:_finish(it, me, foes, tgt, snap, now)
+    end
+  end
+
+  -- PINNED TO A WALL. A wall right behind or beside us, them on the open
+  -- side, and their hits landing (or our guard up): out along the wall first.
+  local wd = me.wallDir
+  if tgt and free and wd and fin(wd.x) and fin(wd.z) and (me.wallDist or 99) < (cfg.wallNear or 5) and tgt._d < 9
+     and (wd.x * tgt._ux + wd.z * tgt._uz) < 0.2
+     and (now - (self.hitMeT or -100) < 1.5 or self.blocking) and now - (self.wallOutT or -100) > 1.2 then
+    self.route = nil
+    self.stats.wallEscapes = (self.stats.wallEscapes or 0) + 1
+    if cfg.autoDash and self:_isReady("side", me) then
+      self.wallOutT = now
+      self:_dash(it, self:_sideFor(it, me, tgt), "side", cfg.sideDashCooldown)
+      self:_setState(it, "ESCAPE", "pinned to a wall: side dash out along it")
+    else
+      -- walk out: away from the wall and across their line
+      local sx, sz = -tgt._uz * self.strafeSign, tgt._ux * self.strafeSign
+      if sx * wd.x + sz * wd.z > 0 then sx, sz = -sx, -sz end
+      it._flee = { pos = { x = me.pos.x + wd.x * 3 - sx * 4, z = me.pos.z + wd.z * 3 - sz * 4 } }
+      self:_setState(it, "ESCAPE", "pinned to a wall: walking out along it")
+    end
+    return self:_finish(it, me, foes, tgt, snap, now)
+  end
+
   -- two on one: someone else is closing in from the side or behind while we
   -- fight the target. Don't start a string with our back open: step out so
   -- both are in front of us (the navigator keeps the target between us and
@@ -4817,12 +6228,15 @@ function Brain:_finish(it, me, foes, tgt, snap, now)
   -- never stand in punching range doing nothing: free, nothing pressed for
   -- half a second, target standing there -> punch
   local cfg = self.cfg
-  if tgt and cfg.fightMode and cfg.neverIdle and tgt._d <= self.kit.m1Range + 0.3
+  local held = it.state == "RESPECT" or it.state == "EVADE" or it.state == "REPOSITION" or it.state == "HOLD"
+               or it.state == "CHECK" or it.state == "CAUTION" or it.state == "ESCAPE" or it.state == "EXECUTE"
+  local waitStep = self.route ~= nil and self.route.steps[self.route.i] ~= nil and self.route.steps[self.route.i][1] == "wait"
+  if tgt and cfg.fightMode and cfg.neverIdle and not held and not waitStep and tgt._d <= self.kit.m1Range + 0.3
      and not (it.m1 or it.skill or it.dash or it.block or it.ult or it.evasive or it.jump)
      and not tgt.ragdolled and not tgt.countering and not deadlyCounter(tgt) and not self._friendM1
      and not me.stunned and not me.ragdolled and not me.busy and now >= self.lockUntil then
     self.idleSince = self.idleSince or now
-    if now - self.idleSince > 0.25 and self:_canM1(now) then
+    if now - self.idleSince > 0.25 and self:_canM1(now) and self:_punchOK(me, tgt, now, self.lat or 0) then
       self.route = nil
       self:_m1(it, now)
       self.idleSince = nil
@@ -4865,6 +6279,7 @@ function Brain:_finish(it, me, foes, tgt, snap, now)
       local sw = tgt._m and tgt._m.swing
       if tgt.action == "m1" then sees = "punch " .. tostring(sw and sw.n or 1)
       else sees = tostring(tgt.moveName or tgt.action or "attack") end
+      if tgt.moveGuess then sees = sees .. "? (read from their character)" end
       if tgt.attackUnblockable then sees = sees .. " (can't be blocked)" end
       if tgt.attackArmor then sees = sees .. " (armored)" end
     elseif tgt._whiffAge then sees = "swing out of reach"
@@ -4872,6 +6287,19 @@ function Brain:_finish(it, me, foes, tgt, snap, now)
     elseif tgt.action == "dash" then sees = "dashing"
     elseif tgt.awakened then sees = "awakened" end
     dbg.sees = sees
+    if tgt._kit then
+      dbg.vs = tgt._kit.name
+      local tm = self:_theirReach(tgt, now)
+      if tm then dbg.theirs = tm.name .. " (reaches " .. floor((tonumber(tm.range) or 8) + 0.5) .. ")" end
+    end
+    if cfg.rateThem and tgt._m and tgt._m.prof then
+      local rt = self:_rate(tgt._m.prof)
+      dbg.rating = rt.kind
+      if rt.kind ~= "unknown" then
+        dbg.ratingWhy = "guards " .. floor(rt.blocks * 100 + 0.5) .. "%, slips " .. floor(rt.dodges * 100 + 0.5)
+                        .. "%, lands " .. floor(rt.acc * 100 + 0.5) .. "%"
+      end
+    end
     local tr = cfg.think and self:_traits(tgt) or nil
     if tr then dbg.matchup = tr.kind end
   end
@@ -5124,7 +6552,8 @@ local function main()
     CameraHeight = 1.5,                 -- aim offset on the target (studs)
     DirectorCam = false,                -- experimental cinematic camera
     WallScan = true,                    -- raycasts for wall-combo routing
-    AuraDetect = true,                  -- spot awakened enemies by their aura effects
+    AuraDetect = false,                 -- guess an awakening from particle effects (off: a character in a fight has plenty of those;
+                                        -- the game's own "Ulted" flag on the character is what is read)
     TakeOverOnMove = true,              -- pressing W/A/S/D/Space yourself pauses the AI
     M1Method = "Game message",          -- how M1 is pressed: "Game message", "Mouse click", "Touch tap" or "Both"
     InputMethod = "Auto",               -- block / moves / awakening: "Auto" (game messages when the game has them), "Game messages", "Simulated keys"
@@ -5281,7 +6710,7 @@ local function main()
     awakenedUntil = 0,
     ping = 0,
     pingAt = -10,
-    wallCache = { t = -10 },
+    wallCache = setmetatable({}, { __mode = "k" }),
     unknownAnims = {},
     selfRagdolled = false,
     clickPt = nil,
@@ -5295,6 +6724,17 @@ local function main()
 
   local UI = { keys = {} }
   local WindUI, Window, Panel = nil, nil, nil
+  -- WindUI ends every dropdown Refresh and Select by calling the dropdown's
+  -- Callback with the value it holds, as if you had just picked it. Our own
+  -- calls go through here and the callbacks return while UI.silent is set.
+  -- (A player joining refreshes the player lists: the stale value the
+  -- "Selected player" list handed back used to wipe or move the target lock.)
+  function UI.quiet(el, method, arg)
+    if not el then return end
+    UI.silent = (UI.silent or 0) + 1
+    pcall(function() el[method](el, arg) end)
+    UI.silent = UI.silent - 1
+  end
 
   local function now() return os.clock() - State.t0 end
 
@@ -5611,13 +7051,14 @@ local function main()
     end
     return ok
   end
+  -- Returns whether a press went out (false: held back, nothing was thrown).
   function Input.click(force)
     if Settings.M1Method == "Game message" and Remote.get() then
       -- the same two messages the game's own gamepad / phone punch sends
       if Remote.send({ Goal = "LeftClick", Mobile = true }) then
         State.m1Msgs = (State.m1Msgs or 0) + 1
         task.delay(0.05, function() Remote.send({ Goal = "LeftClickRelease", Mobile = true }) end)
-        return
+        return true
       end
     end
     local x, y = clickPoint()
@@ -5632,11 +7073,11 @@ local function main()
           State.pausedNoteAt = os.clock()
           notify("Undying Hero AI", "Menu open: punches wait until you close it (no free spot on screen to click)")
         end
-        return
+        return false
       end
     end
     if not x then
-      if not force then return end
+      if not force then return false end
       local vw, vh = viewport()
       x, y = vw * 0.85, vh * 0.5
     end
@@ -5673,7 +7114,8 @@ local function main()
         end)
       end
     end
-    if not done and type(mouse1click) == "function" then pcall(mouse1click) end
+    if not done and type(mouse1click) == "function" then done = (pcall(mouse1click)) end
+    return done
   end
 
   function Input.releaseAll()
@@ -5761,7 +7203,7 @@ local function main()
             elseif mv.beam then action, kind = "beam", "beam"
             elseif mv.poke or mv.ranged or mv.projectileSpeed then action, kind = "ranged", "ranged" end
             moveByName[#moveByName + 1] = { n = n, action = action, kind = kind, range = mv.range, name = mv.name,
-                                            unblockable = (mv.unblockable or mv.grab) and true or false,
+                                            unblockable = (mv.unblockable or mv.grab or mv.breaksGuard) and true or false,
                                             armor = (mv.armor or mv.iframes or MOVE_NOTES.armor[mv.name]) and true or false,
                                             uncounterable = (mv.uncounterable or MOVE_NOTES.uncounter[mv.name]) and true or false }
           end
@@ -5863,7 +7305,6 @@ local function main()
       pcall(function()
         -- a one-shot that isn't a walk / jump / land: what a press looks like
         if not trackObj.Looped and classifyByName(nameOf(trackObj)) ~= false then
-          info.shotT = now()
           -- one starting on us right after a move was sent: that move went through
           local mp = State.moveProbe
           if mp and mp.at and model == LocalPlayer.Character and now() - mp.at <= 0.7 then mp.seen = true end
@@ -5882,11 +7323,13 @@ local function main()
             local mine = LocalPlayer.Character
             local mr = mine and mine:FindFirstChild("HumanoidRootPart")
             if model ~= mine and mr and root and (root.Position - mr.Position).Magnitude < 30 then
-              State.lastDecision = -10
+              State.thinkNow = true
             end
           end)
           info.action, info.kind, info.range, info.start = action, kind, range, t
-          info.sure = sure == true
+          info.sure, info.track = sure == true, trackObj
+          -- a punch animation the game itself names (known by id): what the M1 watchdog looks for on us
+          if action == "m1" and sure == true then info.m1T = t end
           info.move = type(move) == "table" and move or nil
           local len = trackObj.Length
           if not len or len <= 0 then len = 0.6 end
@@ -5948,6 +7391,102 @@ local function main()
     return (marker(model, "Ragdoll"))
   end
 
+  -- M1 WATCHDOG. A press that reached the game shows on our own character
+  -- within a moment: one of the game's punch animations starts (known by its
+  -- id), or the game's "M1ing" marker appears. Nothing else counts. Any
+  -- one-shot animation used to: a hit reaction on us, our own dash or a move
+  -- then passed for a punch, and a punch method that did nothing was kept.
+  -- Input.watch runs every frame and settles the presses still waiting.
+  function Input.watch(char, hum, t)
+    -- Hurt, held or knocked down: a press made then starts nothing whatever
+    -- the method, so it says nothing about the method. (selfSnapshot uses
+    -- the time of the last hit too: a walk speed of 0 after one is a stun.)
+    local hp = hum.Health
+    if State.hpSeen and hp < State.hpSeen - 0.01 then State.hurtAt = t end
+    State.hpSeen = hp
+    State.helpless = (t - (State.hurtAt or -10)) < 1.5 or State.selfRagdolled == true
+      or char:FindFirstChild("Ragdoll") ~= nil or char:FindFirstChild("Freeze") ~= nil
+      or char:FindFirstChild("Slowed") ~= nil
+    local own = State.tracks[char]
+    local seen = own and own.m1T or -10
+    local has, since = marker(char, "M1ing")
+    if has and since > seen then seen = since end
+    local p = State.m1Probe
+    local q = p.q
+    if not q or not q[1] then
+      p.seenT = math.max(p.seenT or -10, seen)       -- (a punch that showed with no press waiting answers none later)
+      return
+    end
+    p.ok = p.ok or {}
+    for i = 1, #q do
+      -- (a press followed by a dash or a move: what starts next may be that)
+      if State.helpless or State.lastActionKind ~= "m1" then q[i].void = true end
+    end
+    local s = q[1]
+    if seen > (p.seenT or -10) and seen >= s.t - 0.02 then
+      -- a punch showed: it answers the oldest press still waiting
+      p.seenT = seen
+      table.remove(q, 1)
+      if not s.void then
+        p.n = 0
+        p.ok[s.method] = (p.ok[s.method] or 0) + 1
+        -- Press to punch, as measured: the brain gets it as snap.inputLag.
+        -- (Only when no other press is out: whose punch it was is certain then.)
+        if not q[1] then
+          local lag = math.max(0.02, math.min(0.6, seen - s.t))
+          State.lagEma = State.lagEma and (State.lagEma + (lag - State.lagEma) * 0.2) or lag
+          State.lagN = (State.lagN or 0) + 1
+        end
+      end
+      s = q[1]
+    end
+    -- a press unanswered for 0.6 s was not a punch
+    while s and t - s.t > 0.6 do
+      table.remove(q, 1)
+      if not s.void then p.n = p.n + 1 end
+      s = q[1]
+    end
+  end
+
+  -- One M1, through the watchdog. Returns false when the press was held back
+  -- (our own menu over every spot it could click): nothing was thrown, so
+  -- nothing is counted.
+  function Input.punch()
+    local t = now()
+    local p = State.m1Probe
+    p.ok, p.q = p.ok or {}, p.q or {}
+    if t - State.lastClickT > 2.5 then p.n = 0 end      -- "in a row": a pause starts the count again
+    -- After 8 presses in a row that showed no punch, try the next M1 method.
+    -- A method that has landed punches before is never switched away from:
+    -- a dry spell then has another cause (out of reach, stunned, on cooldown).
+    local method = Settings.M1Method
+    if Settings.M1AutoFix and p.n >= 8 and (p.ok[method] or 0) < 3 then
+      if p.tries < 3 then
+        -- one input at a time first: "Both" can land as two punches
+        local nextMethod = { ["Game message"] = "Mouse click", ["Mouse click"] = "Touch tap", ["Touch tap"] = "Both",
+                             ["Both"] = "Game message" }
+        p.first = p.first or method
+        Settings.M1Method = nextMethod[method] or "Mouse click"
+        p.tries = p.tries + 1
+        p.since, p.n = t, 0
+        notify("M1 wasn't landing", "Switched M1 method to " .. Settings.M1Method .. " (Debug tab)")
+      elseif p.tries == 3 and p.first then
+        -- Every method tried and none showed a punch: either nothing works
+        -- here or the game no longer shows punches the way we look for them.
+        -- Staying on the last one tried gains nothing: back to the first.
+        Settings.M1Method, p.first, p.tries, p.n = p.first, nil, 4, 0
+        notify("M1 wasn't landing", "No M1 method showed a punch: back to " .. Settings.M1Method .. " (Debug tab)")
+      end
+      method = Settings.M1Method
+    end
+    if not Input.click() then return false end
+    if #p.q >= 4 then table.remove(p.q, 1) end
+    p.q[#p.q + 1] = { t = t, method = method }
+    p.since = t
+    State.lastActionT, State.lastActionKind, State.lastClickT = t, "m1", t
+    return true
+  end
+
   local function readPing()
     if StatsService then
       local ok, ms = pcall(function() return StatsService.Network.ServerStatsItem["Data Ping"]:GetValue() end)
@@ -5987,8 +7526,8 @@ local function main()
       for i = 1, math.min(#list, 800) do
         local d = list[i]
         local w = AURA_WEIGHT[d.ClassName]
-        -- (our own target highlight is not part of their aura)
-        if w and d.Enabled ~= false and d.Name ~= "UndyingHeroAI_Target" then c = c + w end
+        -- (our own highlights and marks are not part of their aura)
+        if w and d.Enabled ~= false and string.sub(d.Name, 1, 14) ~= "UndyingHeroAI_" then c = c + w end
       end
       n = c
     end)
@@ -6047,8 +7586,10 @@ local function main()
 
   -- Nearest wall around a character (8 horizontal rays), cached at 5 Hz.
   local function wallInfo(model, root)
-    local c = State.wallCache
-    if c.model == model and now() - c.t < 0.2 then return c.dir, c.dist end
+    -- (one entry per character: with a single entry, asking about the target
+    -- and about ourselves in the same frame cast every ray again each time)
+    local c = State.wallCache[model]
+    if c and now() - c.t < 0.25 then return c.dir, c.dist end
     local exclude = { model }
     if LocalPlayer.Character then exclude[#exclude + 1] = LocalPlayer.Character end
     local live = workspace:FindFirstChild("Live")
@@ -6064,7 +7605,7 @@ local function main()
         if d < best then best, bestDir = d, dir end
       end
     end
-    State.wallCache = { model = model, t = now(), dir = bestDir, dist = best }
+    State.wallCache[model] = { t = now(), dir = bestDir, dist = best }
     return bestDir, best
   end
 
@@ -6409,8 +7950,11 @@ local function main()
     end)
   end
   function Training.forget()
-    brain.profiles, brain.routeBook = {}, {}
+    brain.profiles, brain.routeBook, brain.moveBook, brain.routeFail = {}, {}, {}, {}
     for _, m in pairs(brain.mem) do m.prof = nil end
+    -- The network too (it kept everything it had learned): the weights of a
+    -- newly built one are put in through the brain's own export and import.
+    pcall(function() brain:importTraining({ net = Brain.new(brain.cfg):exportTraining().net }) end)
     saveTraining()
   end
   loadTraining()
@@ -6511,9 +8055,11 @@ local function main()
   end
   ------------------------------------------------------------------------------
   -- SPEED GOVERNOR: keeps the game smooth on the device it runs on. It
-  -- measures the frame rate and how long the script itself takes per frame,
-  -- and moves between four load levels. Lower levels think a little less
-  -- often and learn a little less per frame; the fighting logic is the same.
+  -- measures how long the script itself takes per frame, as a share of the
+  -- frame, and moves between four load levels. Lower levels think a little
+  -- less often and learn a little less per frame; the fighting logic is the
+  -- same. A low frame rate alone changes nothing: a phone that runs the game
+  -- at 30 fps isn't slow because of us, and thinking less wouldn't speed it up.
   --   0 full      60 decisions/s, 2 learning steps per frame, scans 10x/s
   --   1 phone     45 decisions/s, 1 learning step, scans 7x/s
   --   2 light     30 decisions/s, 1 learning step, looks 3x/s, scans 5x/s
@@ -6542,9 +8088,12 @@ local function main()
     Perf.fps, Perf.cost = fps, cost
     if not Settings.AutoPerf then return end
     local t = now()
-    local frame = 1000 / math.max(fps, 1)
-    local heavy = fps < 38 or cost > frame * 0.18          -- the game is struggling, or we take too much of a frame
-    local easy = fps > 52 and cost < frame * 0.06
+    local share = cost / (1000 / math.max(fps, 1))         -- how much of a frame is ours
+    local slow = fps < 38                                  -- the game is struggling: less is allowed then
+    local heavy = share > 0.18 or (slow and share > 0.08)
+    -- Whatever the frame rate: we aren't what slows it. (Well under the
+    -- limit, so that the level above, which costs more, isn't too heavy at once.)
+    local easy = share < (slow and 0.04 or 0.06)
     if heavy then
       Perf.goodSince = nil
       if t - Perf.at > 3 and Perf.level < 3 then
@@ -6579,17 +8128,19 @@ local function main()
       "Exchanges simulated: " .. tostring(lg.sims),
       string.format("Neural network: %d weights, %d samples, %d learning steps, right %d%% of the time",
         lg.weights, lg.samples, lg.steps, math.floor(lg.acc * 100 + 0.5)),
-      "Live learning is " .. (brain.cfg.learnLive and "ON" or "OFF"),
+      "Live learning is " .. (brain.cfg.learnLive and "ON" or (Perf.userLearn and "PAUSED (minimum speed mode)" or "OFF")),
     }, "\n")
   end
   local function showLogged()
     notify("What the AI has logged", loggedText())
     if UI.loggedInfo then pcall(function() UI.loggedInfo:SetDesc(loggedText()) end) end
   end
+  -- The menu switch is your choice (Perf.userLearn) and stays as you set it.
+  -- The minimum speed mode pauses learning on top of it and gives it back.
   local function setLiveLearning(on)
     Perf.userLearn = on and true or false
     brain:configure({ learnLive = on and Perf.LEVELS[math.max(Perf.level, 0)].learn and true or false })
-    if UI.liveToggle then pcall(function() UI.liveToggle:Set(brain.cfg.learnLive) end) end
+    if UI.liveToggle then pcall(function() UI.liveToggle:Set(Perf.userLearn) end) end
     if Panel then Panel.refresh() end
   end
 
@@ -6744,16 +8295,38 @@ local function main()
     local p, v, lk = root.Position, root.AssemblyLinearVelocity, root.CFrame.LookVector
     local rag = isRagdolled(char, hum)
     State.selfRagdolled = rag
+    -- Guarding: what the game says (its "Blocking" attribute). Our own held
+    -- key only counts until that attribute has been seen once: the key can be
+    -- down with no guard up (a press the game threw away while we were held).
     local blocking = Input.held[Settings.Keys.Block] == true
-    local stunned = (not rag) and hum.WalkSpeed < 1 and not blocking and (t - State.lastActionT) > 1.0
+    local okB, attr = pcall(function() return char:GetAttribute("Blocking") end)
+    if okB and attr ~= nil then State.blockAttrSeen = true end
+    if State.blockAttrSeen then blocking = okB and attr == true end
     local ult = readUlt(char)
     local own = watchCharacter(char)
-    -- busy = one of our own moves is playing. An animation only guessed from
-    -- its timing counts only right after we pressed something: TSB plays
-    -- plenty of other one-shot animations (hit reactions, landings) that would
-    -- otherwise freeze the AI.
-    local acting = own.action ~= nil and own.action ~= "dash" and own.action ~= "side" and own.action ~= "block" and t < own.endT
-      and (own.sure or own.start <= State.lastActionT + 0.6 and own.start >= State.lastActionT - 0.05)
+    -- One of our own animations is playing: known by its id or name, or only
+    -- guessed from its timing but started right after we pressed something
+    -- (TSB plays plenty of other one-shot animations: hit reactions, landings).
+    local fromPress = own.sure or own.start <= State.lastActionT + 0.6 and own.start >= State.lastActionT - 0.05
+    local mine = own.action ~= nil and t < own.endT and fromPress
+    -- Stunned: the game has rooted us (walk speed 0) and that isn't our guard
+    -- or a move of our own: its animation is playing (the track itself says
+    -- so: its length is often not known yet when it starts), the brain is
+    -- still inside the move it pressed, or we pressed something a moment ago
+    -- and the game hasn't shown it yet. Having been hit since our last press
+    -- settles it whatever is playing. This used to need a whole second without
+    -- any press of ours, and our own guard key hid it: the AI was almost
+    -- never told, and kept pressing keys the game was throwing away.
+    local hurtAt = State.hurtAt or -10
+    local hit = t - hurtAt < 1.5 and hurtAt > State.lastActionT
+    local playing = false
+    pcall(function() playing = own.track.IsPlaying == true and t < own.start + 4 end)
+    local ours = mine or (playing and own.action ~= nil and fromPress) or t < (tonumber(brain.lockUntil) or 0)
+      or t - State.lastActionT < 0.3
+    local stunned = (not rag) and hum.WalkSpeed < 1 and not blocking and (hit or not ours)
+    -- busy = one of our own moves is playing (a dash or the guard isn't one);
+    -- a guessed animation that didn't follow a press would freeze the AI
+    local acting = mine and own.action ~= "dash" and own.action ~= "side" and own.action ~= "block"
     -- an M1's animation can run far longer than the swing; the brain times
     -- the string itself, so a guessed M1 animation only holds us briefly
     if acting and (own.action == "m1" or (not own.sure and State.lastActionKind == "m1")) and t > own.start + 0.28 then
@@ -6761,6 +8334,45 @@ local function main()
     end
     if not finite(v.X) or not finite(v.Z) then v = Vector3.new(0, 0, 0) end
     local myKit, myAwake = toolInfo(LocalPlayer, char, t)
+    if Settings.WallScan then
+      pcall(function()
+        local wdir, wdist = wallInfo(char, root)
+        State.myWall = wdir and { dir = { x = wdir.X, z = wdir.Z }, dist = wdist } or nil
+      end)
+    else
+      State.myWall = nil
+    end
+    if not State.myToolsT or t - State.myToolsT > 0.5 then
+      State.myToolsT = t
+      local set, any = {}, false
+      pcall(function()
+        for _, holder in ipairs({ char, LocalPlayer:FindFirstChildOfClass("Backpack") }) do
+          for _, tl in ipairs(holder:GetChildren()) do
+            if tl:IsA("Tool") then
+              set[toolKey(tl.Name)] = true
+              local okA, attr = pcall(function() return tl:GetAttribute("Name") end)
+              if okA and type(attr) == "string" and attr ~= "" then set[toolKey(attr)] = true end
+              any = true
+            end
+          end
+        end
+      end)
+      State.myTools = any and set or nil
+    end
+    local shown = (myAwake and myKit == brain.cfg.kit) or (awakeState(char, LocalPlayer, t, false))
+    -- Our own awakening press (see fireActions): kept once the game shows it
+    -- (the awakened moves are there, the game flags it, or the bar is no
+    -- longer full), dropped when the bar still reads full a moment later.
+    local try = State.awakenTry
+    if try then
+      if shown or (ult ~= nil and ult < 99.5) then
+        State.awakenedUntil = try.t + try.dur
+        State.awakenTry = nil
+      elseif t - try.t > 1.5 then
+        State.awakenTry, State.awakenFailAt = nil, t
+        State.awakenedUntil = 0
+      end
+    end
     local cooling = hotbarCooling()
     local cds = nil
     State.myKitFromTools, State.myAwakeFromTools = myKit, myAwake
@@ -6777,11 +8389,16 @@ local function main()
     return {
       id = 0, pos = { x = p.X, y = p.Y, z = p.Z }, vel = { x = v.X, y = v.Y, z = v.Z }, look = { x = lk.X, z = lk.Z },
       hp = hum.Health, maxHp = math.max(hum.MaxHealth, 1), ult = ult,
-      awakened = State.awakenedUntil > t or (myAwake and myKit == brain.cfg.kit) or (awakeState(char, LocalPlayer, t, false)),
+      awakened = State.awakenedUntil > t or shown,
       cooldowns = cds,
       stunned = stunned, ragdolled = rag, busy = acting, actionAt = own.start, walkSpeed = hum.WalkSpeed,
       busyKnown = Settings.ConfirmMoves and own.hooked == true,
       blocking = blocking, dead = hum.Health <= 0,
+      -- the nearest wall around us (to get out when pinned against one, and
+      -- to side dash away from it), and the move tools on our bar right now
+      -- (a move whose tool isn't there is never pressed)
+      wallDir = State.myWall and State.myWall.dir or nil, wallDist = State.myWall and State.myWall.dist or nil,
+      tools = State.myTools,
     }
   end
 
@@ -6789,111 +8406,125 @@ local function main()
     local out, byId = {}, {}
     local maxD = brain.cfg.detectRadius * 1.2
     local farModel, farDist, farPlayer = nil, 1e9, nil
-    for _, model in ipairs(gatherCharacters()) do
-      if model ~= myChar then
-        local hum = model:FindFirstChildOfClass("Humanoid")
-        local root = model:FindFirstChild("HumanoidRootPart")
-        local p = root and root.Position
-        if hum and root and finite(p.X) and finite(p.Y) and finite(p.Z)
-           and (p - myRoot.Position).Magnitude > maxD and hum.Health > 0 then
-          -- too far to read, not too far to walk to: remember the nearest one we may fight
-          local pl = Players:GetPlayerFromCharacter(model)
-          local dd = (p - myRoot.Position).Magnitude
-          if dd < farDist and not isFriend(pl) and isTargetable(pl) then farModel, farDist, farPlayer = model, dd, pl end
+    -- One character at a time, each inside its own pcall: a malformed model
+    -- (a decoy whose "HumanoidRootPart" isn't a part, a body being removed)
+    -- is skipped. It used to stop the whole frame: no decision was made, and
+    -- the last one kept driving the character.
+    local function look(model)
+      local hum = model:FindFirstChildOfClass("Humanoid")
+      local root = model:FindFirstChild("HumanoidRootPart")
+      local p = root and root.Position
+      if hum and root and finite(p.X) and finite(p.Y) and finite(p.Z)
+         and (p - myRoot.Position).Magnitude > maxD and hum.Health > 0 then
+        -- too far to read, not too far to walk to: remember the nearest one we may fight
+        local pl = Players:GetPlayerFromCharacter(model)
+        local dd = (p - myRoot.Position).Magnitude
+        if dd < farDist and not isFriend(pl) and isTargetable(pl) then farModel, farDist, farPlayer = model, dd, pl end
+      end
+      if hum and root and finite(p.X) and finite(p.Y) and finite(p.Z)
+         and (p - myRoot.Position).Magnitude <= maxD then
+        local player = Players:GetPlayerFromCharacter(model)
+        local friendly = isFriend(player)
+        local info = watchCharacter(model)
+        local v, lk = root.AssemblyLinearVelocity, root.CFrame.LookVector
+        if not finite(v.X) or not finite(v.Y) or not finite(v.Z) then v = Vector3.new(0, 0, 0) end
+        local acting = info.action ~= nil and t < info.endT
+        local action = nil
+        if acting then action = info.action end
+        local attacking = acting and ATTACK_RT[info.action] == true
+        local o = {
+          id = idFor(model), name = player and player.Name or model.Name,
+          class = player and ("player:" .. player.Name) or model.Name,
+          isPlayer = player ~= nil, friendly = friendly, targetable = (not friendly) and isTargetable(player),
+          pos = { x = p.X, y = p.Y, z = p.Z }, vel = { x = v.X, y = v.Y, z = v.Z }, look = { x = lk.X, z = lk.Z },
+          hp = hum.Health, maxHp = math.max(hum.MaxHealth, 1), dead = hum.Health <= 0,
+          action = action, attacking = attacking,
+          attackKind = attacking and (info.kind or "melee") or nil,
+          attackRange = attacking and info.range or nil,
+          blocking = action == "block" or flag(model, BLOCK_FLAGS),
+          countering = action == "counter" or flag(model, COUNTER_FLAGS),
+          ragdolled = isRagdolled(model, hum),
+        }
+        -- when the animation started, and whether its meaning is known or a guess
+        if acting then
+          o.actionT = info.start
+          o.actionSure = info.sure == true
         end
-        if hum and root and finite(p.X) and finite(p.Y) and finite(p.Z)
-           and (p - myRoot.Position).Magnitude <= maxD then
-          local player = Players:GetPlayerFromCharacter(model)
-          local friendly = isFriend(player)
-          local info = watchCharacter(model)
-          local v, lk = root.AssemblyLinearVelocity, root.CFrame.LookVector
-          if not finite(v.X) or not finite(v.Y) or not finite(v.Z) then v = Vector3.new(0, 0, 0) end
-          local acting = info.action ~= nil and t < info.endT
-          local action = nil
-          if acting then action = info.action end
-          local attacking = acting and ATTACK_RT[info.action] == true
-          local o = {
-            id = idFor(model), name = player and player.Name or model.Name,
-            class = player and ("player:" .. player.Name) or model.Name,
-            isPlayer = player ~= nil, friendly = friendly, targetable = (not friendly) and isTargetable(player),
-            pos = { x = p.X, y = p.Y, z = p.Z }, vel = { x = v.X, y = v.Y, z = v.Z }, look = { x = lk.X, z = lk.Z },
-            hp = hum.Health, maxHp = math.max(hum.MaxHealth, 1), dead = hum.Health <= 0,
-            action = action, attacking = attacking,
-            attackKind = attacking and (info.kind or "melee") or nil,
-            attackRange = attacking and info.range or nil,
-            blocking = action == "block" or flag(model, BLOCK_FLAGS),
-            countering = action == "counter" or flag(model, COUNTER_FLAGS),
-            ragdolled = isRagdolled(model, hum),
-          }
-          -- when the animation started, and whether its meaning is known or a guess
-          if acting then
-            o.actionT = info.start
-            o.actionSure = info.sure == true
+        -- which move it is (known by id or name), and whether a guard stops it
+        if acting and info.move then
+          o.moveName = info.move.name
+          if attacking and info.move.unblockable then o.attackUnblockable = true end
+          -- armor or i-frames: punches don't stop this move (or don't touch its user)
+          if attacking and info.move.armor then o.attackArmor = true end
+          if attacking and info.move.uncounterable then o.attackUncounterable = true end
+        end
+        -- state markers on the character: a counter stance, a dash
+        if marker(model, "Counter") or marker(model, "HunterCounter") or marker(model, "AtomicCounter") then
+          o.countering = true
+        end
+        local dashing, dashAt = marker(model, "InDash")
+        if dashing and not acting then
+          o.action, o.actionT, o.actionSure = "dash", dashAt, true
+        end
+        -- The game marks a punching character with an "M1ing" child. When
+        -- the animation isn't one we know (a new character, changed ids),
+        -- that marker is the punch: read as one swing per M1 interval for
+        -- as long as it stays, so the guard holds through the whole string.
+        -- (Only for the moment it appears. How long the game leaves the
+        -- marker on isn't known; read for as long as it stays, a marker that
+        -- lingers looked like endless punching and kept the AI off them.)
+        local punching, punchAt = marker(model, "M1ing")
+        if punching and t - punchAt < 0.4 and not acting then
+          o.action, o.attacking, o.attackKind, o.attackRange = "m1", true, "melee", 6
+          o.actionT, o.actionSure = punchAt, true
+          if info.markerAt ~= punchAt then
+            info.markerAt = punchAt
+            State.markerPunches = (State.markerPunches or 0) + 1
           end
-          -- which move it is (known by id or name), and whether a guard stops it
-          if acting and info.move then
-            o.moveName = info.move.name
-            if attacking and info.move.unblockable then o.attackUnblockable = true end
-            -- armor or i-frames: punches don't stop this move (or don't touch its user)
-            if attacking and info.move.armor then o.attackArmor = true end
-            if attacking and info.move.uncounterable then o.attackUncounterable = true end
+        end
+        local aw, full, bar = awakeState(model, player, t, not friendly)
+        o.awakened, o.ultFull, o.ult = aw, full, bar
+        -- their character (and awakening) from their move tools
+        local ek, eAwake = toolInfo(player, model, t)
+        if not ek then
+          -- TSB also names the character in an attribute
+          pcall(function()
+            local ch = model:GetAttribute("Character")
+            if type(ch) == "string" and ch ~= "" then ek = Brain.findKit(ch) end
+          end)
+        end
+        o.kit = ek
+        if eAwake then o.awakened = true end
+        -- a child named Counter appears while The Strongest Hero's Death
+        -- Counter is up (seen in public scripts; unverified)
+        if model:FindFirstChild("Counter") and (o.awakened or ek == "StrongestHero") then
+          o.deathCounter = true
+          o.countering = true
+        end
+        if Settings.WallScan and model == State.targetModel then
+          local dir, dist = wallInfo(model, root)
+          if dir then
+            o.wallDir = { x = dir.X, z = dir.Z }
+            o.wallDist = dist
           end
-          -- state markers on the character: a counter stance, a dash
-          if marker(model, "Counter") or marker(model, "HunterCounter") or marker(model, "AtomicCounter") then
-            o.countering = true
-          end
-          local dashing, dashAt = marker(model, "InDash")
-          if dashing and not acting then
-            o.action, o.actionT, o.actionSure = "dash", dashAt, true
-          end
-          -- The game marks a punching character with an "M1ing" child. When
-          -- the animation isn't one we know (a new character, changed ids),
-          -- that marker is the punch: read as one swing per M1 interval for
-          -- as long as it stays, so the guard holds through the whole string.
-          -- (Only for the moment it appears. How long the game leaves the
-          -- marker on isn't known; read for as long as it stays, a marker that
-          -- lingers looked like endless punching and kept the AI off them.)
-          local punching, punchAt = marker(model, "M1ing")
-          if punching and t - punchAt < 0.4 and not acting then
-            o.action, o.attacking, o.attackKind, o.attackRange = "m1", true, "melee", 6
-            o.actionT, o.actionSure = punchAt, true
-            if info.markerAt ~= punchAt then
-              info.markerAt = punchAt
-              State.markerPunches = (State.markerPunches or 0) + 1
-            end
-          end
-          local aw, full, bar = awakeState(model, player, t, not friendly)
-          o.awakened, o.ultFull, o.ult = aw, full, bar
-          -- their character (and awakening) from their move tools
-          local ek, eAwake = toolInfo(player, model, t)
-          if not ek then
-            -- TSB also names the character in an attribute
-            pcall(function()
-              local ch = model:GetAttribute("Character")
-              if type(ch) == "string" and ch ~= "" then ek = Brain.findKit(ch) end
-            end)
-          end
-          o.kit = ek
-          if eAwake then o.awakened = true end
-          -- a child named Counter appears while The Strongest Hero's Death
-          -- Counter is up (seen in public scripts; unverified)
-          if model:FindFirstChild("Counter") and (o.awakened or ek == "StrongestHero") then
-            o.deathCounter = true
-            o.countering = true
-          end
-          if Settings.WallScan and model == State.targetModel then
-            local dir, dist = wallInfo(model, root)
-            if dir then
-              o.wallDir = { x = dir.X, z = dir.Z }
-              o.wallDist = dist
-            end
-          end
-          out[#out + 1] = o
-          byId[o.id] = model
+        end
+
+        out[#out + 1] = o
+        byId[o.id] = model
+      end
+    end
+    for _, model in ipairs(gatherCharacters()) do
+      if model ~= myChar and not pcall(look, model) then
+        -- (counted once each, for the diagnostics)
+        State.badSeen = State.badSeen or setmetatable({}, { __mode = "k" })
+        if not State.badSeen[model] then
+          State.badSeen[model] = true
+          State.badModels = (State.badModels or 0) + 1
         end
       end
     end
-    if farModel then
+    pcall(function()
+      if not farModel then return end
       local root = farModel:FindFirstChild("HumanoidRootPart")
       local hum = farModel:FindFirstChildOfClass("Humanoid")
       if root and hum then
@@ -6906,7 +8537,7 @@ local function main()
           hp = hum.Health, maxHp = math.max(hum.MaxHealth, 1), dead = false,
         }
       end
-    end
+    end)
     return out, byId
   end
 
@@ -6955,15 +8586,23 @@ local function main()
     end
     if it.jump then
       hum.Jump = true
-      -- the key too: TSB reads a held Space for the uppercut / air M1 variants
-      Input.tap(K.Jump, 0.12)
-      if useMessages() then
-        local kc = keyCodeOf(K.Jump)
-        if kc then
-          Remote.send({ Goal = "KeyPress", Key = kc })
-          task.delay(it.upper and 0.25 or 0.15, function() Remote.send({ Goal = "KeyRelease", Key = kc }) end)
+      -- The key and the message go out once per decision (this runs every
+      -- frame, twice, with the same decision: one jump used to go out as
+      -- several messages), and not again while the last one is still held.
+      local clock = now()
+      if State.jumpFor ~= it and clock - (State.jumpAt or -10) >= 0.1 then
+        State.jumpAt = clock
+        -- the key too: TSB reads a held Space for the uppercut / air M1 variants
+        Input.tap(K.Jump, 0.12)
+        if useMessages() then
+          local kc = keyCodeOf(K.Jump)
+          if kc then
+            Remote.send({ Goal = "KeyPress", Key = kc })
+            task.delay(it.upper and 0.25 or 0.15, function() Remote.send({ Goal = "KeyRelease", Key = kc }) end)
+          end
         end
       end
+      State.jumpFor = it
     end
   end
 
@@ -7095,7 +8734,7 @@ local function main()
       -- a move by its tool: fires whatever the "Auto Activate" setting is
       local tool = nil
       if useMessages() then tool = moveTool(it.skillName) end
-      -- (three moves in a row sent as messages with no animation starting on
+      -- (four moves in a row sent as messages with no animation starting on
       -- us afterwards: that route isn't working here, go back to the keys)
       local mp = State.moveProbe
       if mp.at then
@@ -7148,59 +8787,23 @@ local function main()
       State.lastActionKind = "skill"
       State.lastSkillT = t
       State.lastBigMove = t
-      if bar and bar >= 100 then State.awakenedUntil = t + (brain.kit.awakenDuration or 50) end
+      if bar and bar >= 100 then
+        -- Believed for a moment only: the game throws the press away when we
+        -- are held or in the middle of a move. selfSnapshot keeps the belief
+        -- once the game shows the awakening, and drops it if the bar still
+        -- reads full. (A press that was just thrown away isn't believed at
+        -- all the next time, until the game shows it.)
+        if t - (State.awakenFailAt or -100) > 30 then State.awakenedUntil = t + 1.5 end
+        State.awakenTry = { t = t, dur = brain.kit.awakenDuration or 50 }
+      end
     end
     if it.m1 and not it.block then
+      -- (Input.punch keeps the M1 watchdog's books; a press that is held back isn't counted as thrown)
       if it.jumpOrder == "jumpfirst" then
         -- true downslam on high ping: the jump goes out first, the M1 right after
-        task.delay(0.05, function() if State.enabled then Input.click() end end)
+        task.delay(0.05, function() if State.enabled then Input.punch() end end)
       else
-        Input.click()
-      end
-      -- M1 watchdog: a click that reached the game starts a one-shot animation
-      -- on our character within a moment. (Walk, jump and landing animations
-      -- don't count: they play whether or not the click worked.) After 6
-      -- clicks in a row with none, try the next M1 method.
-      local p = State.m1Probe
-      local own = State.tracks[char]
-      local prev = State.lastClickT
-      local shot = own and own.shotT or -10
-      -- the game marks a punching character with an "M1ing" child
-      local okM, since = pcall(function() return select(2, marker(char, "M1ing")) end)
-      if okM and type(since) == "number" and since > shot then shot = since end
-      -- A press made while we're being hit, held or knocked down starts no
-      -- animation whatever the method: it says nothing about the method.
-      local hpNow = hum.Health
-      if State.hpSeen and hpNow < State.hpSeen - 0.01 then State.hurtAt = t end
-      State.hpSeen = hpNow
-      local helpless = (t - (State.hurtAt or -10)) < 1.5 or State.selfRagdolled == true
-      pcall(function()
-        if char:FindFirstChild("Ragdoll") or char:FindFirstChild("Freeze") or char:FindFirstChild("Slowed") then helpless = true end
-      end)
-      p.ok = p.ok or {}
-      local method = Settings.M1Method
-      if t - prev > 2.5 then
-        p.n = 0
-      elseif shot >= prev - 0.02 and shot <= prev + 0.5 then
-        p.n = 0
-        p.ok[method] = (p.ok[method] or 0) + 1
-      elseif not helpless then
-        p.n = p.n + 1
-      end
-      p.since = t
-      State.lastActionT = t
-      State.lastActionKind = "m1"
-      State.lastClickT = t
-      -- a method that has landed punches before is never switched away from:
-      -- a dry spell then has another cause (out of reach, stunned, on cooldown)
-      if Settings.M1AutoFix and p.n >= 8 and p.tries < 3 and (p.ok[method] or 0) < 3 then
-        -- one input at a time first: "Both" can land as two punches
-        local nextMethod = { ["Game message"] = "Mouse click", ["Mouse click"] = "Touch tap", ["Touch tap"] = "Both",
-                             ["Both"] = "Game message" }
-        Settings.M1Method = nextMethod[Settings.M1Method] or "Mouse click"
-        p.tries = p.tries + 1
-        p.since, p.n = t, 0
-        notify("M1 wasn't landing", "Switched M1 method to " .. Settings.M1Method .. " (Debug tab)")
+        Input.punch()
       end
     end
   end
@@ -7378,6 +8981,13 @@ local function main()
     if it then
       local txt = "AI: " .. tostring(it.state) .. "\n" .. tostring(it.reason or "")
       local dbg = it.debug
+      if dbg and dbg.vs then
+        txt = txt .. "\nvs " .. tostring(dbg.vs)
+        if dbg.rating and dbg.rating ~= "unknown" then txt = txt .. " (" .. tostring(dbg.rating) .. ")" end
+      elseif dbg and dbg.rating and dbg.rating ~= "unknown" then
+        txt = txt .. "\nthey look " .. tostring(dbg.rating)
+      end
+      if dbg and dbg.theirs then txt = txt .. "\ntheir " .. tostring(dbg.theirs) end
       if dbg and dbg.sees and dbg.sees ~= "-" then txt = txt .. "\nsees: " .. tostring(dbg.sees) end
       if dbg and dbg.lastHit then txt = txt .. "\nlast punch: " .. tostring(dbg.lastHit) end
       if dbg and dbg.thinks then txt = txt .. "\nthinks: " .. tostring(dbg.thinks) end
@@ -7398,10 +9008,14 @@ local function main()
     if not char then return end
     local stepClock = os.clock()
     if type(dt) == "number" and dt > 0 then State.fpsEma = (State.fpsEma or 60) + (1 / dt - (State.fpsEma or 60)) * 0.05 end
-    -- training: saved after a win or a loss, and every 30 s while fighting
-    if brain.trainingDirty or now() - (State.trainingSavedAt or -10) > 30 then
-      State.trainingSavedAt = now()
-      pcall(saveTraining)
+    -- training: saved after a win or a loss, and every 30 s while fighting.
+    -- A save that failed (no file access, a full disk) waits 30 s too: it
+    -- used to be tried again every frame, the whole network written out each time.
+    local clock = now()
+    if (brain.trainingDirty and clock >= (State.trainingRetryAt or -10)) or clock - (State.trainingSavedAt or -10) > 30 then
+      State.trainingSavedAt = clock
+      local okSave, saved = pcall(saveTraining)
+      if not (okSave and saved) then State.trainingRetryAt = clock + 30 end
     end
     pcall(updateThinkView, root)
     if now() - (State.loggedAt or -10) > 1 then
@@ -7414,14 +9028,28 @@ local function main()
       State.ping = readPing()
       State.pingAt = t
     end
-    if t - State.lastDecision >= 1 / math.max(Settings.BrainHz, 5) then
-      State.lastDecision = t
+    -- every frame: were we just hit, and did our last punch show (M1 watchdog)
+    pcall(Input.watch, char, hum, t)
+    -- The time owed is carried over (by at most one interval): with the mark
+    -- simply set to "now", a frame as long as the interval missed every other
+    -- frame, and it decided about half as often as the setting says.
+    local every = 1 / math.max(Settings.BrainHz, 5)
+    if State.thinkNow or t - State.lastDecision >= every then
+      if State.thinkNow then
+        State.thinkNow, State.lastDecision = nil, t      -- asked for early (someone near started something): nothing is owed
+      else
+        State.lastDecision = math.max(State.lastDecision + every, t - every)
+      end
       local others, byId = othersSnapshot(char, root, t)
       local snap = {
         t = t, ping = State.ping,
         self = selfSnapshot(char, hum, root, t),
         others = others,
         guessing = true,     -- stuns and guards aren't readable here: the brain works them out
+        -- measured here: seconds from our punch press to the game showing the
+        -- punch on our character (nil until seen three times), and the frame rate
+        inputLag = (State.lagN or 0) >= 3 and State.lagEma or nil,
+        fps = State.fpsEma,
       }
       snap.projectiles, snap.hazards = scanProjectiles(root.Position, char)
       local ok, it = pcall(brain.update, brain, snap, dt)
@@ -7429,6 +9057,7 @@ local function main()
         State.aim = { x = it.lookAt.x, y = (finite(it.lookAt.y or 0) and it.lookAt.y) or root.Position.Y, z = it.lookAt.z, t = t }
       end
       if ok and it then
+        State.stepFails = 0
         State.intent = it
         State.targetModel = it.targetId and byId[it.targetId] or nil
         fireActions(it, char, hum, root, t)
@@ -7438,6 +9067,7 @@ local function main()
       else
         State.errors = State.errors + 1
         State.lastError = tostring(it)
+        State.stepFails = (State.stepFails or 0) + 1
         if State.errors % 30 == 1 then warn("[UndyingHeroAI] brain error: " .. tostring(it)) end
       end
     end
@@ -7452,7 +9082,7 @@ local function main()
   -- Runs right after the default controls each frame, so the AI's movement
   -- wins even when the controls module couldn't be paused.
   -- Did the dash we asked for happen? The game marks a dashing character with
-  -- an "InDash" child, and a dash is far faster than a run. Two asked-for
+  -- an "InDash" child, and a dash is far faster than a run. Three asked-for
   -- dashes in a row that never happened: the simulated keys aren't reaching
   -- the game, so dashes switch to the message route.
   local function checkDash(char, root)
@@ -7603,7 +9233,7 @@ local function main()
     Settings.CameraMode = mode
     brain:configure({ cameraLock = mode ~= "Off" })
     State.natCam = { turning = false, reactAt = nil, speed = 0, offset = 0 }
-    if UI.cameraMode then pcall(function() UI.cameraMode:Select(mode) end) end
+    UI.quiet(UI.cameraMode, "Select", mode)
     if Panel then Panel.refresh() end
   end
   -- HUMANIZE: play like a person. Natural camera, a person's reaction time,
@@ -7645,8 +9275,8 @@ local function main()
       notify("Undying Hero AI", "Locked onto " .. tostring(name))
     end
     brain.targetId = nil     -- drop whoever it was on
-    if UI.targetMode then pcall(function() UI.targetMode:Select(Settings.TargetMode) end) end
-    if UI.lockDropdown then pcall(function() UI.lockDropdown:Select(Settings.SelectedPlayer) end) end
+    UI.quiet(UI.targetMode, "Select", Settings.TargetMode)
+    UI.quiet(UI.lockDropdown, "Select", Settings.SelectedPlayer)
     if UI.fightToggle then pcall(function() UI.fightToggle:Set(brain.cfg.fightMode) end) end
     if Panel then Panel.refresh() end
   end
@@ -7779,7 +9409,7 @@ local function main()
     State.charWhy = why
     if brain.cfg.kit ~= key then
       brain:configure({ kit = key })
-      State.awakenedUntil = 0
+      State.awakenedUntil, State.awakenTry = 0, nil
       local st = Brain.STYLES[key]
       notify("Undying Hero AI", "Playing as " .. kitName(key) .. (why and ("  (" .. why .. ")") or "")
         .. (st and ("\n" .. st.desc) or ""))
@@ -7818,7 +9448,7 @@ local function main()
       Settings.Character = key
       applyCharacter(key, "picked by you")
     end
-    if UI.charPick then pcall(function() UI.charPick:Select(Settings.Character == "Auto" and AUTO_CHAR or kitName(Settings.Character)) end) end
+    UI.quiet(UI.charPick, "Select", Settings.Character == "Auto" and AUTO_CHAR or kitName(Settings.Character))
     if Panel then Panel.refresh() end
   end
 
@@ -7948,9 +9578,11 @@ local function main()
       "menu: " .. (Window and "WindUI" or ("on-screen buttons (WindUI: " .. tostring(State.windUIError) .. ")")),
       "menu items that failed: " .. tostring(State.uiErrors),
       "VirtualInputManager: " .. tostring(VIM ~= nil) .. "   controls module: " .. tostring(Controls and true or false),
-      "AI on: " .. tostring(State.enabled) .. "   runtime errors: " .. State.errors .. "   last: " .. tostring(State.lastError),
+      "AI on: " .. tostring(State.enabled) .. "   runtime errors: " .. State.errors .. "   last: " .. tostring(State.lastError)
+        .. "   malformed characters skipped: " .. tostring(State.badModels or 0),
       "last switched off by: " .. tostring(State.offWhy or "-"),
-      "speed: " .. Perf.text(),
+      "speed: " .. Perf.text() .. "   press to punch: "
+        .. ((State.lagN or 0) >= 3 and string.format("%.0f ms", State.lagEma * 1000) or "not measured yet"),
       "game remote (Communicate): " .. tostring(Remote.get() ~= nil) .. "   M1 method: " .. tostring(Settings.M1Method)
         .. "   dash method: " .. tostring(Settings.DashMethod) .. "   messages sent: " .. tostring(State.msgSent or 0)
         .. " (punches " .. tostring(State.m1Msgs or 0) .. ", moves " .. tostring(State.moveMsgs or 0) .. ")   dashes seen: "
@@ -8150,6 +9782,7 @@ local function main()
     UI.charPick = Main:Dropdown({ Title = "Character", Desc = "Which TSB character you're playing. Auto-detect reads your moves from the game",
       Values = charChoices(), Value = AUTO_CHAR,
       Callback = function(v)
+        if (UI.silent or 0) > 0 then return end
         if type(v) == "table" then v = v[1] or v.Title end
         local cur = Settings.Character == "Auto" and AUTO_CHAR or kitName(Settings.Character)
         if v ~= cur then setCharacter(v) end
@@ -8182,7 +9815,7 @@ local function main()
         if v ~= Think.on then setThinkView(v) end
       end })
     UI.perfInfo = Main:Paragraph({ Title = "Speed", Desc = Perf.text() })
-    Main:Toggle({ Title = "Automatic speed", Desc = "Watches the game's frame rate and the script's own cost and lightens its load to keep the game smooth (thinks a little less often, learns a little less per frame). Off = stays on the mode below",
+    Main:Toggle({ Title = "Automatic speed", Desc = "Watches how much of each frame the script itself takes and lightens its load when that is too much (thinks a little less often, learns a little less per frame). A game that is slow for other reasons doesn't lower it. Off = stays on the mode below",
       Value = Settings.AutoPerf, Callback = function(v) Settings.AutoPerf = v and true or false end })
     Main:Dropdown({ Title = "Speed mode", Desc = "Full: 60 decisions a second. Phone: 45. Light: 30. Minimum: 20, learning paused. Automatic speed moves between them by itself",
       Values = { "full", "phone", "light", "minimum" }, Value = Perf.LEVELS[math.max(Perf.level, 0)].name,
@@ -8190,10 +9823,10 @@ local function main()
         if type(v) == "table" then v = v[1] or v.Title end
         for lv = 0, 3 do if Perf.LEVELS[lv].name == v then Perf.apply(lv) end end
       end })
-    UI.liveToggle = Main:Toggle({ Title = "Live learning (neural network)", Desc = "A small neural network learns while you play: from what it sees of each player it predicts whether they are about to attack. Off = it stops learning and keeps what it knows",
-      Value = brain.cfg.learnLive, Callback = function(v)
+    UI.liveToggle = Main:Toggle({ Title = "Live learning (neural network)", Desc = "A small neural network learns while you play: from what it sees of each player it predicts whether they are about to attack. Off = it stops learning and keeps what it knows. (The minimum speed mode pauses it whatever this says)",
+      Value = Perf.userLearn, Callback = function(v)
         v = v and true or false
-        if v ~= brain.cfg.learnLive then setLiveLearning(v) end
+        if v ~= Perf.userLearn then setLiveLearning(v) end
       end })
     UI.loggedInfo = Main:Paragraph({ Title = "What it has logged", Desc = loggedText() })
     Main:Button({ Title = "Show what it has logged", Desc = "Same as the LOGGED button on the panel", Callback = showLogged })
@@ -8217,6 +9850,7 @@ local function main()
     UI.lockDropdown = Main:Dropdown({ Title = "Lock onto player", Desc = "Pick a player: it fights only them until you unlock (it still blocks and dodges everyone else)",
       Values = playerNames(), AllowNone = true,
       Callback = function(v)
+        if (UI.silent or 0) > 0 then return end
         if type(v) == "table" then v = v[1] or v.Title end
         if v ~= lockedName() then lockOnto(v) end
       end })
@@ -8225,12 +9859,13 @@ local function main()
     Main:Button({ Title = "Unlock", Desc = "Back to fighting the nearest player",
       Callback = function() if lockedName() then lockOnto(nil) end end })
     Main:Button({ Title = "Refresh the player list",
-      Callback = function() pcall(function() UI.lockDropdown:Refresh(playerNames()) end) end })
+      Callback = function() UI.quiet(UI.lockDropdown, "Refresh", playerNames()) end })
     UI.keys.lock = Main:Keybind({ Title = "Lock key", Desc = "Lock onto your current target (or the nearest player); press again to unlock", Value = Settings.LockKey,
       Blacklist = aiKeys(), CanChange = not IS_TOUCH,
       Callback = hotkey("lock", toggleLock) })
     UI.targetMode = Main:Dropdown({ Title = "Target Mode", Values = TARGET_MODES, Value = Settings.TargetMode,
       Callback = function(v)
+        if (UI.silent or 0) > 0 then return end
         if type(v) == "table" then v = v[1] or v.Title end
         setTargetMode(v)
       end })
@@ -8251,8 +9886,8 @@ local function main()
     brainToggle(Combat, "Read forward dashes", "Someone dashing at you from up to 20 studs: side dash out of the line, or block it", "expRushRead")
     brainToggle(Combat, "Stay out of effects", "Walk around tornadoes, coffins and other lingering effects; dash out when one holds you", "avoidHazards")
     brainToggle(Combat, "Don't get sandwiched", "Two on one: back out until both enemies are in front before attacking (people only standing near don't count)", "flankGuard")
-    brainToggle(Combat, "No dash into a guard or counter", "A forward dash is stopped by a guard and caught by a counter: don't open with one into a raised guard, a counter stance or a ready counter", "safeDashIn")
-    brainToggle(Combat, "Check hits before continuing a combo", "A combo only goes on while it is landing: their health has to drop from its hit (or they are stunned or down) before the third punch, a jump, a slam, a dash or a move. Otherwise the combo is dropped", "confirmHits")
+    brainToggle(Combat, "No dash into a guard or counter", "A forward dash is stopped by a guard and caught by a counter: no dash in at a raised guard or a counter stance it can see", "safeDashIn")
+    brainToggle(Combat, "Check that hits land", "Their health has to drop. At most three punches go out unconfirmed, the 4th never does, and no move, dash or jump follows a punch that did not land", "confirmHits")
     brainToggle(Combat, "Hold a 4th punch that would miss", "A 4th punch that misses or lands on a guard stuns you: let the string go when they slip out of reach", "safeFourth")
     brainToggle(Combat, "Don't punch into armor", "A move with armor or invincibility that it recognises: stop the string and guard it (or stay out of it) instead of punching on", "respectArmor")
     brainToggle(Combat, "Dodge what can't be blocked", "A grab or an unblockable move it recognises: side dash or back dash out instead of guarding", "dodgeUnblockable")
@@ -8277,13 +9912,19 @@ local function main()
     brainToggle(Combat, "Character styles", "Play each character its own way: its own combos (from the TSB wiki), its way in, its crowd move, a grab or a shot against a ready counter", "useStyle")
     brainToggle(Combat, "Combo Techs", "Twisted dash, extenders and loops", "useTechs")
     brainToggle(Combat, "Walk straight in", "Inside 12 studs go straight at the target: no strafing, no circling", "directClose")
-    brainToggle(Combat, "Bait counters first", "Feint in and out for a moment to draw a ready counter before attacking. Looks like hovering: off by default (it stops when it sees the stance instead)", "baitCounters")
     brainToggle(Combat, "Keep-distance tactics", "Old behaviour: wait 6 to 14 studs out for some of the fight. Circles out of reach against real players: off by default", "standoff")
-    brainToggle(Combat, "Downslams", "3 M1s, jump, M1: knocks them down and goes through block", "useDownslam")
+    brainToggle(Combat, "Jump strings (downslam)", "3 M1s, jump, M1. Off by default: the jump timing does not hold up in the live game, and the strings fail", "useDownslam")
+    brainToggle(Combat, "Dash in first", "The way in is a forward dash thrown at the right distance: the dash lands the first hit, punches and a move follow", "dashFirst")
+    brainToggle(Combat, "Dodge the first swing", "Side dash out of the first swing of their string and punish it, instead of guarding. No side dash ready: guard", "dodgeFirst")
+    brainToggle(Combat, "Rate each player", "Works out how well each player defends and attacks (weak, average, strong), saves it, and fights them accordingly", "rateThem")
+    brainToggle(Combat, "Drop a combo that failed", "A combo that failed once on a player is not tried on them again for a while", "dumpFailed")
+    brainToggle(Combat, "Free choice", "No script: each moment it picks between the next punch and every ready move by chance to land x damage x its record on this player. Off: the style's fixed strings", "freeChoice")
+    brainToggle(Combat, "Read their character", "An animation it cannot name, from a character it knows, in reach of one of that character's moves: read as that move and answered as it", "readKit")
+    brainToggle(Combat, "Watch my back", "Anyone walking or dashing up behind while it fights is treated as an enemy and stepped out of", "watchBack")
+    brainToggle(Combat, "Punch through on the get-up", "Half a second of stun immunity after standing up: punch through their punches (down twice in a row: side dash out instead)", "wakePunch")
     Combat:Toggle({ Title = "Wall combos", Desc = "Take a wall combo whenever the game offers one (someone knocked into a wall)",
       Value = Settings.WallCombo, Callback = function(v) Settings.WallCombo = v and true or false end })
     brainToggle(Combat, "Curved forward dash", "Forward dashes arc in from the side instead of a straight line", "curveDash")
-    brainToggle(Combat, "Side-dash jukes (1v1)", "Side dash in and out of their dash range to bait a whiff (lost in AI-vs-AI tests: off by default)", "juke")
     brainToggle(Combat, "Probe G when the bar can't be read", "Try G every few seconds in combat", "ultBlind")
     Combat:Section({ Title = "Personality" })
     brainSlider(Combat, "Aggression %", "How often it commits", "aggression", 0, 100, 1, 100)
@@ -8322,6 +9963,7 @@ local function main()
     UI.cameraMode = Cam:Dropdown({ Title = "Camera mode", Desc = "Lock: snaps onto the target. Natural: no lock, the view turns toward the target like a person moving the camera. Off: you move the camera",
       Values = CAMERA_MODES, Value = Settings.CameraMode,
       Callback = function(v)
+        if (UI.silent or 0) > 0 then return end
         if type(v) == "table" then v = v[1] or v.Title end
         if v ~= Settings.CameraMode then setCameraMode(v) end
       end })
@@ -8355,11 +9997,12 @@ local function main()
     UI.playerDropdown = Targets:Dropdown({ Title = "Selected player", Desc = "Used by the 'Selected Player' target mode",
       Values = playerNames(), AllowNone = true,
       Callback = function(v)
+        if (UI.silent or 0) > 0 then return end      -- our own refresh of the list: not a pick
         if type(v) == "table" then v = v[1] or v.Title end
         Settings.SelectedPlayer = v
       end })
     Targets:Button({ Title = "Refresh player list",
-      Callback = function() pcall(function() UI.playerDropdown:Refresh(playerNames()) end) end })
+      Callback = function() UI.quiet(UI.playerDropdown, "Refresh", playerNames()) end })
     Targets:Toggle({ Title = "Highlight target", Value = Settings.HighlightTarget,
       Callback = function(v) Settings.HighlightTarget = v and true or false; if not v then pcall(updateHighlight, nil) end end })
     UI.nearby = Targets:Paragraph({ Title = "Nearby", Desc = "-" })
@@ -8375,6 +10018,7 @@ local function main()
       end })
     UI.friendPick = Friends:Dropdown({ Title = "Player", Desc = "Someone in this server", Values = playerNames(), AllowNone = true,
       Callback = function(v)
+        if (UI.silent or 0) > 0 then return end
         if type(v) == "table" then v = v[1] or v.Title end
         Settings.FriendPick = v
       end })
@@ -8428,7 +10072,7 @@ local function main()
       Callback = function(v)
         if type(v) == "table" then v = v[1] or v.Title end
         if v == "Game message" or v == "Mouse click" or v == "Touch tap" or v == "Both" then
-          if v ~= Settings.M1Method then State.m1Probe.tries = 3 end     -- your pick: stop switching it
+          if v ~= Settings.M1Method then State.m1Probe.tries, State.m1Probe.first = 3, nil end     -- your pick: stop switching it
           Settings.M1Method = v
         end
       end })
@@ -8444,7 +10088,7 @@ local function main()
         if type(v) == "table" then v = v[1] or v.Title end
         if v == "Keys" or v == "Message" then Settings.DashMethod = v end
       end })
-    Debug:Toggle({ Title = "Switch M1 method when M1 isn't landing", Desc = "After 6 presses with no punch animation, try the next method",
+    Debug:Toggle({ Title = "Switch M1 method when M1 isn't landing", Desc = "After 8 presses in a row that show no punch on your character, try the next method",
       Value = Settings.M1AutoFix, Callback = function(v) Settings.M1AutoFix = v and true or false end })
     Debug:Toggle({ Title = "Moves need a click", Desc = "Turn on if TSB's own setting \"Auto Activate\" is OFF (a move key then only selects the move)",
       Value = Settings.MoveClick, Callback = function(v) Settings.MoveClick = v and true or false end })
@@ -8644,7 +10288,7 @@ local function main()
       local i = 1
       for k, m in ipairs(TARGET_MODES) do if m == Settings.TargetMode then i = k end end
       setTargetMode(TARGET_MODES[i % #TARGET_MODES + 1])
-      if UI.targetMode then pcall(function() UI.targetMode:Select(Settings.TargetMode) end) end
+      UI.quiet(UI.targetMode, "Select", Settings.TargetMode)
     end)
     on("Menu", function() if Window then Window:Toggle() end end)
     on("CamLock", function()
@@ -8811,7 +10455,19 @@ local function main()
     if not ok then
       State.errors = State.errors + 1
       State.lastError = tostring(err)
+      State.stepFails = (State.stepFails or 0) + 1
       if State.errors % 60 == 1 then warn("[UndyingHeroAI] step error: " .. tostring(err)) end
+    end
+    -- Several frames in a row without a new decision (the step keeps failing):
+    -- the last decision must not go on driving the character. Let go of
+    -- everything until a decision can be made again.
+    if (State.stepFails or 0) >= 5 and State.intent then
+      State.intent, State.dashHold, State.dashPush = nil, nil, nil
+      pcall(Input.releaseAll)
+      pcall(function()
+        local _, hum = getChar()
+        if hum then hum:Move(Vector3.new(0, 0, 0), false) end
+      end)
     end
   end))
 
@@ -8825,7 +10481,7 @@ local function main()
   track(LocalPlayer.CharacterAdded:Connect(function()
     State.savedAutoRotate = nil
     State.overlay = nil
-    State.awakenedUntil = 0
+    State.awakenedUntil, State.awakenTry = 0, nil
     State.selfRagdolled = false
     brain.myLastHp = nil
     brain.route = nil
@@ -8837,8 +10493,11 @@ local function main()
   end))
 
   local function refreshPlayers()
-    if UI.playerDropdown then pcall(function() UI.playerDropdown:Refresh(playerNames()) end) end
-    if UI.friendPick then pcall(function() UI.friendPick:Refresh(playerNames()) end) end
+    -- (quietly: a list refreshed by us must never count as a pick, see UI.quiet)
+    local names = playerNames()
+    UI.quiet(UI.playerDropdown, "Refresh", names)
+    UI.quiet(UI.lockDropdown, "Refresh", names)
+    UI.quiet(UI.friendPick, "Refresh", names)
     if UI.friends then pcall(function() UI.friends:SetDesc(friendsText()) end) end
     if Panel then Panel.refresh() end
   end

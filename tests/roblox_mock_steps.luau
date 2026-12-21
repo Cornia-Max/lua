@@ -98,10 +98,12 @@ check("status paragraph live", E["Status"].Desc ~= nil and string.find(E["Status
 check("enemy model readout", E["Enemy model (current target)"].Desc ~= nil and E["Enemy model (current target)"].Desc ~= "-")
 
 -- the enemy starts attacking next to us: it must block, counter or dodge
+-- (one of the game's own punch animations, known by its id: in the real game
+-- an animation it can only guess at is not guarded)
 local defended = false
 for _ = 1, 4 do
   local mark = #VIMLog
-  enemyAnimator.AnimationPlayed:Fire(NewTrack("rbxassetid://111", 0.5))
+  enemyAnimator.AnimationPlayed:Fire(NewTrack("rbxassetid://10469493270", 0.5))
   RunFrames(30, world)
   for i = mark + 1, #VIMLog do
     local e = VIMLog[i]

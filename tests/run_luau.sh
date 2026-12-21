@@ -3,6 +3,8 @@
 #   1. compiles UndyingHeroAI.lua with luau-compile (syntax check)
 #   2. brain spec: BRAIN section + tests/brain_spec.luau
 #   3. runtime smoke test: mocked Roblox + full script + tests/roblox_mock_steps.luau
+#   4. the same mock with a phone / no WindUI, real-game fight scenarios, runtime bug cases
+#      (tests/roblox_mock_steps_runtime.luau), and a start-up that fails half way
 set -euo pipefail
 cd "$(dirname "$0")/.."
 command -v luau >/dev/null || { echo "luau not found: https://github.com/luau-lang/luau/releases"; exit 1; }
@@ -41,6 +43,13 @@ if [ -f tests/roblox_mock.luau ]; then
     { echo "MockScenario = '$sc'; MockTSB = true"
       cat tests/roblox_mock.luau UndyingHeroAI.lua tests/roblox_mock_steps_fight.luau; } > build/roblox_mock_fight.luau
     luau build/roblox_mock_fight.luau | quiet; test "${PIPESTATUS[0]}" -eq 0
+  done
+
+  echo "== runtime bugs: one case each, from a freshly loaded script =="
+  for c in lock perf stun watchdog lag ult rate jump badmodel menu training sees; do
+    { echo "MockCase = '$c'"
+      cat tests/roblox_mock.luau UndyingHeroAI.lua tests/roblox_mock_steps_runtime.luau; } > build/roblox_mock_runtime.luau
+    luau build/roblox_mock_runtime.luau | quiet; test "${PIPESTATUS[0]}" -eq 0
   done
 
   echo "== fatal: start-up fails half way =="

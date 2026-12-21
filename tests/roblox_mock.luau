@@ -340,17 +340,27 @@ function VIM_:SendKeyEvent(down, key)
     end)
   end
 end
--- the game answers a click with a punch animation on our character (the M1
--- watchdog looks for it); MockM1Animates = false plays a game that ignores clicks
+-- the game answers a click with a punch on our character: an animation (one
+-- the script can't name) and, like TSB, an "M1ing" marker on the character for
+-- a moment (what the M1 watchdog looks for). MockM1Animates = false plays a
+-- game that ignores clicks; MockM1Delay = seconds before the punch shows (lag).
 MockM1Animates = true
+MockM1Delay = MockM1Delay or 0
 local function punchAnim()
   if not (MockM1Animates and MyChar) then return end
-  pcall(function()
-    local hum = MyChar:FindFirstChildOfClass("Humanoid")
-    local an = hum and hum:FindFirstChildOfClass("Animator")
-    if an and MockTSB then an.AnimationPlayed:Fire(NewTrack("rbxassetid://5550001", 0.9))
-    elseif an then an.AnimationPlayed:Fire(NewTrack("rbxassetid://5550001", 0.3, Enum.AnimationPriority.Movement)) end
-  end)
+  local char = MyChar
+  local function show()
+    pcall(function()
+      local hum = char:FindFirstChildOfClass("Humanoid")
+      local an = hum and hum:FindFirstChildOfClass("Animator")
+      if an and MockTSB then an.AnimationPlayed:Fire(NewTrack("rbxassetid://5550001", 0.9))
+      elseif an then an.AnimationPlayed:Fire(NewTrack("rbxassetid://5550001", 0.3, Enum.AnimationPriority.Movement)) end
+      local mk = NewInstance("Folder", "M1ing")
+      char:Add(mk)
+      task.delay(0.25, function() mk.Parent = nil end)
+    end)
+  end
+  if MockM1Delay > 0 then task.delay(MockM1Delay, show) else show() end
 end
 function VIM_:SendMouseButtonEvent(x, y, b, down)
   table.insert(VIMLog, { t = MockTime, kind = "mouse", down = down, x = x, y = y })
@@ -388,9 +398,16 @@ local function element(kind, cfg)
   function e:Set(v) self.Value = v; if self.Callback then self.Callback(v) end end
   function e:SetDesc(d) self.Desc = d end
   function e:SetTitle(t) self.Config.Title = t end
-  function e:Refresh(vals) self.Config.Values = vals end
-  function e:Select(v) self.Value = v end
+  -- A dropdown like the real WindUI's (1.6.66): Refresh ends by calling the
+  -- Callback with the value the dropdown holds, Select sets the value and
+  -- refreshes, and building it refreshes once.
+  function e:Refresh(vals)
+    self.Config.Values = vals
+    if kind == "Dropdown" and self.Callback then self.Callback(self.Value) end
+  end
+  function e:Select(v) self.Value = v; self:Refresh(self.Config.Values) end
   MockWindUI.elements[cfg.Title or kind] = e
+  if kind == "Dropdown" and e.Callback then e.Callback(e.Value) end
   return e
 end
 local function makeTab(cfg)

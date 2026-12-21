@@ -80,7 +80,7 @@ if SCEN == "effects" then
   local vortex = NewPart("WindVortex", MyRoot.Position + Vector3.new(0, 0, 25))
   vortex.Size = Vector3.new(8, 14, 8)
   workspace:Add(vortex)
-  RunFrames(40)
+  RunFrames(60)    -- (new things under workspace are looked for 4 times a second, and an effect has to last 0.35 s)
   check("an effect added under workspace is seen", names()["WindVortex"] ~= nil)
   vortex.Parent = nil
   RunFrames(20)
@@ -285,7 +285,7 @@ elseif SCEN == "known" then
   RunFrames(48, function()
     hold()
     local it = api.State.intent
-    if it and it.state == "BAIT" then sawBait = true end
+    if it and it.state == "HOLD" then sawBait = true end
   end)
   check("counter stance known by its id: no punch thrown into it", clicksSince() == 0)
   check("counter stance: waits it out", sawBait)
@@ -367,11 +367,26 @@ else
     return math.sqrt(d.X * d.X + d.Z * d.Z)
   end
   local nextSwing, lastHit, strN, lastVim = 0, -10, 0, 0
+  local dashKey, dashDir, dashEnd, dashFront, dashes, dashHits = nil, nil, 0, false, 0, 0
   local landed, clicks, jumps = 0, 0, 0
   local function world()
     for i = lastVim + 1, #VIMLog do
       local e = VIMLog[i]
       if e.down and e.kind == "key" and e.key == "Space" then jumps = jumps + 1 end
+      if e.down and e.kind == "key" and (e.key == "W" or e.key == "A" or e.key == "S" or e.key == "D") then dashKey = e.key end
+      if e.down and e.kind == "key" and e.key == "Q" and dashKey and MockTime >= (dashEnd or 0) then
+        -- a dash moves us: 60 studs a second for a quarter of a second,
+        -- forward at them, back, or across (the mock's walking doesn't)
+        local to = enemyRoot.Position - MyRoot.Position
+        to = Vector3.new(to.X, 0, to.Z)
+        if to.Magnitude > 0.01 then
+          local f = to.Unit
+          local dir = f
+          if dashKey == "S" then dir = -f elseif dashKey == "A" then dir = Vector3.new(f.Z, 0, -f.X) elseif dashKey == "D" then dir = Vector3.new(-f.Z, 0, f.X) end
+          dashDir, dashEnd, dashFront = dir, MockTime + 0.25, dashKey == "W"
+          dashes = (dashes or 0) + 1
+        end
+      end
       if e.down and e.kind == "mouse" then
         clicks = clicks + 1
         if flatDist() < 5.5 and SCEN ~= "blocker" then
@@ -423,7 +438,21 @@ else
     end
     if watcherRoot then watcherRoot.CFrame = CFrame.lookAt(watcherRoot.Position, MyRoot.Position) end
     local mv = MyHum.LastMove
-    if mv and mv.Magnitude > 0.01 then
+    if dashDir and MockTime < dashEnd then
+      -- mid-dash: carried along; a forward dash that reaches them lands its hit and stops
+      if dashFront and flatDist() < 4 then
+        if SCEN ~= "blocker" then
+          enemyAnimator.AnimationPlayed:Fire(NewTrack("rbxassetid://7770001", 0.4))
+          enemyHum.Health = math.max(1, enemyHum.Health - 3)
+          lastHit = MockTime
+          dashHits = (dashHits or 0) + 1
+        end
+        dashDir = nil
+      else
+        MyRoot.Position = MyRoot.Position + dashDir * 1.0
+        MyRoot.AssemblyLinearVelocity = dashDir * 60
+      end
+    elseif mv and mv.Magnitude > 0.01 then
       MyRoot.Position = MyRoot.Position + mv.Unit * (MyHum.WalkSpeed / 60)
       MyRoot.AssemblyLinearVelocity = mv.Unit * MyHum.WalkSpeed
     else
@@ -485,9 +514,12 @@ else
     check("catches a target that runs rings round it", landed >= 3, landed)
     check("gets into reach", inReach / frames >= 0.3, inReach / frames)
   elseif SCEN == "blocker" then
-    check("keeps attacking a blocker", clicks >= 8, clicks)
-    check("reads the guard from punches that do no damage", (st.slams or 0) >= 1 or jumps >= 1, tostring(st.slams) .. " / " .. jumps)
-    check("jumps for the downslam", jumps >= 1, jumps)
+    check("keeps testing a blocker with punches", clicks >= 4, clicks)
+    -- (at full pace 12 s is 25 punches or more)
+    check("but doesn't mash at a guard: every punch waits for the verdict on the last", clicks <= 16, clicks)
+    check("reads the guard from punches that do no damage, and answers with a move that goes through it",
+      (st.guardMoves or 0) + (st.skill or 0) >= 1, tostring(st.guardMoves) .. " / " .. tostring(st.skill))
+    check("no jump strings by default", jumps == 0, jumps)
   end
 end
 
