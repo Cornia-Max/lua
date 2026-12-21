@@ -43,9 +43,7 @@ local function rules()
   local r = { window = R(0.28, 0.6), cooldown = R(0.8, 3), touch = R(3, 6), early = rnd() < 0.5, instant = rnd() < 0.35,
               curve = R(1.6, 5), curveGrow = R(0, 3), fps = ({ 30, 45, 60, 60 })[math.floor(R(1, 4.99))],
               owd = R(0.015, 0.09), jitter = R(0, 0.012), pingErr = R(-0.015, 0.02) }
-  r.batch = rnd() < 0.5
   if ARENA_LIE then r.lie = ARENA_LIE end      -- the ball reports this share of its real speed
-  if ARENA_BATCH ~= nil then r.batch = ARENA_BATCH end
   if ARENA_FPS then r.fps = ARENA_FPS end
   if ARENA_PING then r.owd = ARENA_PING / 2 end
   return r
@@ -198,16 +196,11 @@ local function match(opt)
         local mine = s[8] == 1
         local n = 0
         for _, p in ipairs(P) do if p.alive then n = n + 1 end end
-        local press, info = ai:update({ t = t, dt = t - lastFrame, ping = math.max(2 * ru.owd + ru.pingErr + R(-0.004, 0.004), 0.005), alive = n,
+        local press = ai:update({ t = t, dt = t - lastFrame, ping = math.max(2 * ru.owd + ru.pingErr + R(-0.004, 0.004), 0.005), alive = n,
           me = { x = P[1].x, y = 3, z = P[1].z, vx = P[1].vx, vy = 0, vz = P[1].vz },
           balls = { { id = 1, x = s[2], y = s[3], z = s[4], vx = s[5] * (ru.lie or 1), vy = s[6] * (ru.lie or 1), vz = s[7] * (ru.lie or 1),
             target = mine and "me" or ("p" .. s[8]), tx = s[9], ty = 3, tz = s[10], tvx = s[11], tvy = 0, tvz = s[12] } } })
         lastFrame = t
-        -- a burst: more presses later in the same frame. Whether the network
-        -- sends those one by one or all together isn't known: half and half
-        if press and info and info.burst and not ru.batch then
-          for _, part in ipairs({ 0.2, 0.4, 0.65 }) do arrivals[#arrivals + 1] = t + (part + R(-0.05, 0.05)) / ru.fps + ru.owd + rnd() * ru.jitter end
-        end
         if press then res.pressAt = t; arrivals[#arrivals + 1] = t + ru.owd + rnd() * ru.jitter; table.sort(arrivals) end
       end
     end

@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   BLADE BALL AUTO BLOCK
-  Version 1.1.0
+  Version 1.2.0
 ================================================================================
   It does one thing: it blocks. You walk, aim, jump and use abilities yourself.
 
@@ -18,14 +18,21 @@
       back. It works out when they will return it and presses for that. That
       is only done in a one on one or a rally with them, where it is coming
       to you; otherwise a wrong guess would waste the block.
-    * Up close at 900 studs a second and more, the ball goes out and back
-      within a frame or two. There it presses several times inside every
-      frame. When even that can't fit (the trip is under two frames) the panel
-      says how far to back up: distance is the only thing that helps then.
+    * In a rally that goes out and back within a frame or two it presses every
+      frame. When even that can't fit, the menu says how far to back up:
+      distance is the only thing that helps then.
     * It compares the speed the ball reports with how far it really moves,
       and believes what it does.
     * It learns how early each player sends the ball back, and who keeps
       sending it to you.
+
+  WHAT IT TOUCHES
+    It reads the balls and the characters, and presses block: the F key, or a
+    tap on the game's own block button. Nothing else. It doesn't fire the
+    game's events, call its remotes or change any of its objects. It doesn't
+    hide either: if the game notices it and kicks you, that is the game's
+    decision, and pushing on can get the account banned.
+    It starts switched OFF. Turn it on in the menu, or with P.
 
   Use it in a private server with people who agreed to it. Running scripts
   breaks Roblox's Terms of Use and can get an account banned.
@@ -33,13 +40,13 @@
   FILE LAYOUT
     --@@CORE_BEGIN .. --@@CORE_END   the predictor: plain Lua, no Roblox. The
                                      tests in bladeball/ run exactly this part.
-    below it                         reading the game, pressing block, the panel
+    below it                         reading the game, pressing block, the menu
 ]]
 
 --@@CORE_BEGIN
 local Core = {}
 Core.__index = Core
-Core.VERSION = "1.1.0"
+Core.VERSION = "1.2.0"
 
 local sqrt, max, min, abs, exp = math.sqrt, math.max, math.min, math.abs, math.exp
 local HUGE = math.huge
@@ -179,6 +186,8 @@ function Core:_track(b, tx, ty, tz, now)
       local early = clamp(m.eta - (now - m.t) * 0.5, 0, 0.3)
       m.early = m.early + (early - m.early) * 0.3
     end
+    -- it was on us, we had pressed, and now it is on someone else: a block
+    if m.target == "me" and b.target and now - self.lastSent < 1 then self:blocked() end
     m.prev, m.target, m.since, m.eta = m.target, b.target, now, nil
     if m.prev and m.prev ~= "me" then
       local s = self.sent[m.prev] or { n = 0, me = 0 }
@@ -222,7 +231,7 @@ function Core:_track(b, tx, ty, tz, now)
   return m, speed
 end
 
--- The game said our block landed.
+-- Our block landed.
 function Core:blocked()
   self.stats.blocks = self.stats.blocks + 1
   if (self.lastSpeed or 0) > self.stats.fastest then self.stats.fastest = self.lastSpeed end
@@ -326,7 +335,7 @@ function Core:update(snap)
             local first = mine and base or m.eta + leg
             if first < out.tti then out.tti, out.speed, out.why = first, speed, "rally: too fast to count" end
             if first - (mine and 0 or short) <= lead and now - self.lastSent >= cfg.mashEvery then
-              press, out.burst = true, true
+              press = true
               self.lastSpeed, self.lastReturn = speed, true
               self.stats.mashed = (self.stats.mashed or 0) + 1
               out.why = "BLOCK (rally)"
@@ -359,16 +368,15 @@ local function main()
   local Players = game:GetService("Players")
   local RunService = game:GetService("RunService")
   local UserInput = game:GetService("UserInputService")
-  local RS = game:GetService("ReplicatedStorage")
   local okV, VIM = pcall(function() return game:GetService("VirtualInputManager") end)
   local okS, Stats = pcall(function() return game:GetService("Stats") end)
   local Me = Players.LocalPlayer
   while not Me do task.wait(0.1); Me = Players.LocalPlayer end
 
   local core = Core.new()
-  local State = { on = true, showPath = true, method = "Auto", conns = {}, ids = setmetatable({}, { __mode = "k" }), nextId = 0, last = {},
-                  pings = 0.08, pingAt = -10, balls = 0, inRound = false, answered = 0, lastPressAt = -10 }
-  local METHODS = { "Auto", "Key", "Button", "Click" }
+  local State = { on = false, showPath = false, method = "F key", conns = {}, ids = setmetatable({}, { __mode = "k" }), nextId = 0, last = {},
+                  pings = 0.08, pingAt = -10, balls = 0, inRound = false }
+  local METHODS = { "F key", "Tap the block button" }
   local function track(c) State.conns[#State.conns + 1] = c; return c end
 
   ------------------------------------------------------------------------------
@@ -439,57 +447,36 @@ local function main()
   end
 
   ------------------------------------------------------------------------------
-  -- PRESSING BLOCK. Auto presses F and fires the block button's own event
-  -- together: whichever the game listens to opens the block, and the other
-  -- does nothing because the block is already open.
+  -- PRESSING BLOCK, the way a player does: the F key, or a tap on the game's
+  -- block button (Hotbar.Block). One press a frame at most.
   ------------------------------------------------------------------------------
-  local function buttonEvent()
-    local e = nil
+  local function blockButton()
+    local at = nil
     pcall(function()
-      local r = RS:FindFirstChild("Remotes")
-      e = r and r:FindFirstChild("ParryButtonPress")
-      if e and not e:IsA("BindableEvent") then e = nil end
+      local bar = Me:FindFirstChildOfClass("PlayerGui"):FindFirstChild("Hotbar")
+      local b = bar and bar:FindFirstChild("Block")
+      if not b or b.AbsoluteSize.X < 4 then return end
+      local inset = game:GetService("GuiService"):GetGuiInset()
+      at = { b.AbsolutePosition.X + b.AbsoluteSize.X / 2 + inset.X, b.AbsolutePosition.Y + b.AbsoluteSize.Y / 2 + inset.Y }
     end)
-    return e
+    return at
   end
-  -- More presses later in the same frame, for rallies that go out and back
-  -- within a frame or two. The game runs its frame in stages; each stage that
-  -- fires sends one more. Only the button's own event is used for these: a key
-  -- is read once per frame.
-  local function burstPress()
-    if State.burst and os.clock() < State.burst and State.on then
-      local e = State.method ~= "Key" and State.method ~= "Click" and buttonEvent()
-      if e then pcall(function() e:Fire() end) end
-    end
-  end
-  for _, stage in ipairs({ "PreRender", "PreAnimation", "PreSimulation", "PostSimulation" }) do
-    pcall(function() track(RunService[stage]:Connect(burstPress)) end)
-  end
+  -- Returns how it pressed, or nil when it couldn't.
   local function pressBlock()
-    local how = State.method
-    if (how == "Auto" or how == "Key") and okV then
-      pcall(function()
-        VIM:SendKeyEvent(true, Enum.KeyCode.F, false, game)
-        VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game)
-      end)
+    if not okV then return nil end
+    if State.method ~= "F key" then
+      local at = blockButton()
+      if at and pcall(function()
+        VIM:SendTouchEvent(9, 0, at[1], at[2])
+        VIM:SendTouchEvent(9, 2, at[1], at[2])
+      end) then return "tapped the block button" end
     end
-    if how == "Auto" or how == "Button" then
-      local e = buttonEvent()
-      if e then pcall(function() e:Fire() end) end
-    end
-    if how == "Click" and okV then
-      pcall(function()
-        VIM:SendMouseButtonEvent(0, 0, 0, true, game, 0)
-        VIM:SendMouseButtonEvent(0, 0, 0, false, game, 0)
-      end)
-    end
+    local ok = pcall(function()
+      VIM:SendKeyEvent(true, Enum.KeyCode.F, false, game)
+      VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game)
+    end)
+    return ok and "pressed F" or nil
   end
-
-  pcall(function()
-    local r = RS:FindFirstChild("Remotes")
-    local s = r and r:FindFirstChild("ParrySuccess")
-    if s then track(s.OnClientEvent:Connect(function() core:blocked() end)) end
-  end)
 
   ------------------------------------------------------------------------------
   -- EVERY FRAME
@@ -520,9 +507,8 @@ local function main()
     local press, info = core:update({ t = t, dt = dt, ping = readPing(t), alive = alive, balls = list,
       me = { x = p.X, y = p.Y, z = p.Z, vx = v.X, vy = v.Y, vz = v.Z } })
     State.last = info
-    State.burst = press and info.burst and t + math.max(0.05, (dt or 0) * 1.5) or (State.burst and t < State.burst and State.burst) or nil
     if State.showPath then pcall(State.draw, list, p) end
-    if press then State.lastPressAt = t; pressBlock() end
+    if press then pressBlock() end
   end
 
   ------------------------------------------------------------------------------
@@ -566,105 +552,137 @@ local function main()
   end
 
   ------------------------------------------------------------------------------
-  -- THE PANEL
+  -- THE MENU (WindUI), and a small box with the same switch if it can't load
   ------------------------------------------------------------------------------
-  local gui, ui = nil, {}
-  local function mk(class, props, parent)
-    local o = Instance.new(class)
-    for k, val in pairs(props) do pcall(function() o[k] = val end) end
-    if parent then o.Parent = parent end
-    return o
+  local WINDUI_URLS = {
+    "https://github.com/Footagesus/WindUI/releases/latest/download/main.lua",
+    "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
+  }
+  local WindUI, Window, gui, ui = nil, nil, nil, {}
+  local function notify(text)
+    local ok = WindUI ~= nil and pcall(function() WindUI:Notify({ Title = "Blade Ball Auto Block", Content = text, Duration = 4 }) end)
+    if not ok then print("[BladeBallAI] " .. text) end
   end
-  local function refresh()
-    if not gui then return end
-    ui.on.Text = State.on and "AUTO BLOCK: ON" or "AUTO BLOCK: OFF"
-    ui.on.BackgroundColor3 = State.on and Color3.fromRGB(40, 150, 84) or Color3.fromRGB(165, 50, 56)
-    ui.path.Text = State.showPath and "BALL PATH: ON" or "BALL PATH: OFF"
-    ui.method.Text = "PRESS WITH: " .. string.upper(State.method)
+  local function statusText()
     local i = State.last
     local line = "Off. You block yourself."
     if State.on then
-      if i.backUp then line = string.format("BACK UP %d studs: too close for your %d fps", math.ceil(i.backUp), math.floor(1 / math.max(core.dt or 0.016, 0.001) + 0.5))
+      if i.backUp then
+        line = string.format("BACK UP %d studs: too close for your %d fps", math.ceil(i.backUp), math.floor(1 / max(core.dt or 0.016, 0.001) + 0.5))
       elseif State.balls == 0 then line = "No ball. Waiting."
-      elseif i.tti and i.tti < 5 then line = string.format("%s\n%d studs/s, %.2f s away", i.why or "", i.speed or 0, i.tti)
+      elseif i.tti and i.tti < 5 then line = string.format("%s: %d studs/s, %.2f s away", i.why or "", i.speed or 0, i.tti)
       else line = "Ball is on someone else" end
     end
-    ui.status.Text = string.format("%s\nping %d ms   timing %+d ms\npresses %d   blocks %d   fastest %d", line,
-      math.floor(State.pings * 1000 + 0.5), math.floor((core.cfg.margin - Core.DEFAULTS.margin) * 1000 + 0.5),
+    return string.format("%s\nping %d ms   fps %d   presses %d   blocks %d   fastest blocked %d", line,
+      math.floor(State.pings * 1000 + 0.5), math.floor(1 / max(core.dt or 0.016, 0.001) + 0.5),
       core.stats.presses, core.stats.blocks, core.stats.fastest)
   end
+  local function refresh()
+    local text = statusText()
+    if text == ui.shown then return end
+    ui.shown = text
+    if ui.status then pcall(function() ui.status:SetDesc(text) end) end
+    if ui.box then ui.box.Text = (State.on and "AUTO BLOCK: ON\n" or "AUTO BLOCK: OFF\n") .. text end
+  end
+  local setting = false
   local function setOn(v)
-    State.on = v and true or false
-    State.burst = nil
-    core:reset()
-    if not State.on then clearPath() end
+    v = v and true or false
+    if v ~= State.on then
+      State.on = v
+      core:reset()
+      if not v then clearPath() end
+    end
+    if ui.toggle and not setting then
+      setting = true                      -- (Set calls the toggle's callback again)
+      pcall(function() ui.toggle:Set(v) end)
+      setting = false
+    end
     refresh()
   end
-  local function setTiming(d) core.cfg.margin = clamp(core.cfg.margin + d, 0.05, 0.35); refresh() end
+  local function setTiming(ms)
+    core.cfg.margin = clamp(Core.DEFAULTS.margin + (tonumber(ms) or 0) / 1000, 0.05, 0.35)
+  end
 
-  local function build()
+  local function loadWindUI()
+    if type(loadstring) ~= "function" then return nil, "this executor has no loadstring" end
+    local why = "unknown"
+    for _, url in ipairs(WINDUI_URLS) do
+      local ok, lib = pcall(function()
+        local src = game:HttpGet(url)
+        if type(src) ~= "string" or #src < 1000 then error("the download is empty", 0) end
+        local fn, err = loadstring(src)
+        if type(fn) ~= "function" then error(tostring(err), 0) end
+        return fn()
+      end)
+      if ok and type(lib) == "table" and type(lib.CreateWindow) == "function" then return lib end
+      why = tostring(lib)
+    end
+    return nil, why
+  end
+
+  local function buildMenu()
+    local cam = workspace.CurrentCamera
+    local vw, vh = 800, 500
+    if cam then vw, vh = cam.ViewportSize.X, cam.ViewportSize.Y end
+    Window = WindUI:CreateWindow({ Title = "Blade Ball Auto Block", Icon = "shield", Author = "v" .. Core.VERSION, Folder = "BladeBallAI",
+      Size = UDim2.fromOffset(math.floor(min(520, vw - 40)), math.floor(min(400, vh - 40))), Theme = "Dark", Transparent = true,
+      SideBarWidth = 130, IgnoreAlerts = true })
+    -- the window's X removes the whole menu for good in WindUI: here it hides it
+    pcall(function()
+      local real = Window.Destroy
+      Window.Destroy = function(self, ...)
+        if State.unloading then return real(self, ...) end
+        pcall(function() if self.Closed ~= true then self:Close() end end)
+        return { Destroy = function() end }
+      end
+    end)
+    pcall(function() Window:SetToggleKey(Enum.KeyCode.RightShift) end)
+    pcall(function() Window:EditOpenButton({ Title = "Auto Block", Icon = "shield", Draggable = true, Enabled = true }) end)
+    local Main = Window:Tab({ Title = "Block", Icon = "shield" })
+    ui.toggle = Main:Toggle({ Title = "Auto block", Desc = "Blocks every ball that comes to you. Nothing else. (P on a keyboard)", Value = false,
+      Callback = function(v) if not setting then setting = true; setOn(v); setting = false end end })
+    ui.status = Main:Paragraph({ Title = "Status", Desc = statusText() })
+    Main:Slider({ Title = "Timing (ms)", Desc = "Blocks too late: move right. Blocks too soon: move left", Step = 5,
+      Value = { Min = -100, Max = 100, Default = 0 }, Callback = setTiming })
+    Main:Dropdown({ Title = "Press with", Desc = "Change it if the test below doesn't block", Values = METHODS, Value = State.method,
+      Callback = function(v) if type(v) == "string" then State.method = v end end })
+    Main:Button({ Title = "Test: press block once", Desc = "Your character should block. If it doesn't, change Press with",
+      Callback = function() notify(pressBlock() or "This executor can't press keys") end })
+    Main:Toggle({ Title = "Show the ball's path", Desc = "Dots where it is about to fly. Red when it is yours", Value = false,
+      Callback = function(v) State.showPath = v and true or false; if not v then clearPath() end end })
+    pcall(function() Window:SelectTab(1) end)
+  end
+
+  -- WindUI couldn't load: one button that switches it and says what it sees
+  local function buildBox()
     local host = nil
     pcall(function() if type(gethui) == "function" then host = gethui() end end)
-    if not host then pcall(function() host = game:GetService("CoreGui") end) end
-    gui = mk("ScreenGui", { Name = "BladeBallAI", ResetOnSpawn = false, DisplayOrder = 60, IgnoreGuiInset = true })
-    local ok = pcall(function() gui.Parent = host end)
-    if not ok or not gui.Parent then gui.Parent = Me:WaitForChild("PlayerGui") end
-    local dark, bar, btn = Color3.fromRGB(18, 20, 28), Color3.fromRGB(32, 36, 50), Color3.fromRGB(52, 58, 80)
-    local white = Color3.fromRGB(235, 237, 245)
-    local f = mk("Frame", { Name = "Panel", Size = UDim2.fromOffset(200, 228), Position = UDim2.new(0, 12, 0, 90),
-      BackgroundColor3 = dark, BackgroundTransparency = 0.1, BorderSizePixel = 0, Active = true }, gui)
-    mk("UICorner", { CornerRadius = UDim.new(0, 10) }, f)
-    local title = mk("TextButton", { Name = "Title", Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = bar, BorderSizePixel = 0,
-      AutoButtonColor = false, Text = "  Auto Block", TextXAlignment = Enum.TextXAlignment.Left, Font = Enum.Font.GothamBold,
-      TextSize = 14, TextColor3 = Color3.fromRGB(255, 196, 70) }, f)
-    mk("UICorner", { CornerRadius = UDim.new(0, 10) }, title)
-    local fold = mk("TextButton", { Name = "Fold", Size = UDim2.fromOffset(30, 28), Position = UDim2.new(1, -30, 0, 0),
-      BackgroundTransparency = 1, Text = "-", Font = Enum.Font.GothamBold, TextSize = 20, TextColor3 = white }, f)
-    local body = mk("Frame", { Name = "Body", Size = UDim2.new(1, 0, 1, -28), Position = UDim2.fromOffset(0, 28), BackgroundTransparency = 1 }, f)
-    local function button(name, x, y, w, fn)
-      local b = mk("TextButton", { Name = name, Size = UDim2.fromOffset(w, 28), Position = UDim2.fromOffset(x, y), BackgroundColor3 = btn,
-        BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = white, Text = name }, body)
-      mk("UICorner", { CornerRadius = UDim.new(0, 7) }, b)
-      track(b.Activated:Connect(fn))
-      return b
-    end
-    ui.on = button("On", 8, 6, 184, function() setOn(not State.on) end)
-    ui.early = button("EARLIER", 8, 38, 90, function() setTiming(0.02) end)
-    ui.late = button("LATER", 102, 38, 90, function() setTiming(-0.02) end)
-    ui.method = button("Method", 8, 70, 184, function()
-      local n = 1
-      for i, m in ipairs(METHODS) do if m == State.method then n = i end end
-      State.method = METHODS[n % #METHODS + 1]
-      refresh()
-    end)
-    ui.path = button("Path", 8, 102, 184, function()
-      State.showPath = not State.showPath
-      if not State.showPath then clearPath() end
-      refresh()
-    end)
-    ui.status = mk("TextLabel", { Name = "Status", Size = UDim2.new(1, -16, 0, 64), Position = UDim2.fromOffset(8, 134), BackgroundTransparency = 1,
-      Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = Color3.fromRGB(190, 195, 210), TextWrapped = true, Text = "",
-      TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top }, body)
-    local folded = false
-    track(fold.Activated:Connect(function()
-      folded = not folded
-      body.Visible = not folded
-      f.Size = UDim2.fromOffset(200, folded and 28 or 228)
-      fold.Text = folded and "+" or "-"
-    end))
-    local drag, from, start = false, nil, nil
-    local function isPress(i) return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch end
-    track(title.InputBegan:Connect(function(i) if isPress(i) then drag, from, start = true, i.Position, f.Position end end))
-    track(UserInput.InputChanged:Connect(function(i)
-      if drag and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
-        local d = i.Position - from
-        f.Position = UDim2.new(start.X.Scale, start.X.Offset + d.X, start.Y.Scale, start.Y.Offset + d.Y)
-      end
-    end))
-    track(UserInput.InputEnded:Connect(function(i) if isPress(i) then drag = false end end))
+    gui = Instance.new("ScreenGui")
+    gui.Name, gui.ResetOnSpawn = "BladeBallAI", false
+    gui.Parent = host or Me:WaitForChild("PlayerGui")
+    local b = Instance.new("TextButton")
+    b.Size, b.Position = UDim2.fromOffset(230, 74), UDim2.new(0, 12, 0, 90)
+    b.BackgroundColor3, b.TextColor3 = Color3.fromRGB(18, 20, 28), Color3.fromRGB(235, 237, 245)
+    b.Font, b.TextSize, b.TextWrapped = Enum.Font.GothamBold, 11, true
+    b.Parent = gui
+    track(b.Activated:Connect(function() setOn(not State.on) end))
+    ui.box = b
   end
-  local okUi, uiErr = pcall(build)
-  if not okUi then gui = nil; warn("[BladeBallAI] no panel: " .. tostring(uiErr)) end
+
+  local why = nil
+  WindUI, why = loadWindUI()
+  if WindUI then
+    local ok, err = pcall(buildMenu)
+    if not ok or not ui.toggle then
+      why, WindUI, ui.toggle, ui.status = tostring(err), nil, nil, nil
+      if Window then State.unloading = true; pcall(function() Window:Destroy() end); State.unloading = false end
+      Window = nil
+    end
+  end
+  if not WindUI then
+    warn("[BladeBallAI] WindUI could not load (" .. tostring(why) .. "): using a small box")
+    pcall(buildBox)
+  end
 
   track(UserInput.InputBegan:Connect(function(i, typing)
     if not typing and i.KeyCode == Enum.KeyCode.P then setOn(not State.on) end
@@ -674,18 +692,18 @@ local function main()
     local ok, err = pcall(step, dt)
     if not ok and not warned then warned = true; warn("[BladeBallAI] " .. tostring(err)) end
     drawn = drawn + (dt or 0)
-    if drawn > 0.1 then drawn = 0; pcall(refresh) end
+    if drawn > 0.25 then drawn = 0; pcall(refresh) end
   end))
   pcall(refresh)
-  print("[BladeBallAI] v" .. Core.VERSION .. " running. P switches it on and off.")
+  print("[BladeBallAI] v" .. Core.VERSION .. " ready and switched OFF. Turn it on in the menu, or with P.")
 
-  env.BladeBallAI = { Core = Core, core = core, State = State, SetOn = setOn, SetTiming = setTiming, ui = ui,
+  env.BladeBallAI = { Core = Core, Window = Window, Press = pressBlock, core = core, State = State, SetOn = setOn, SetTiming = setTiming, ui = ui,
     Destroy = function()
-      State.on = false
+      State.on, State.unloading = false, true
       for _, c in ipairs(State.conns) do pcall(function() c:Disconnect() end) end
       clearPath()
       if gui then pcall(function() gui:Destroy() end) end
-      gui = nil
+      if Window then pcall(function() Window:Destroy() end) end
       env.BladeBallAI = nil
     end }
 end

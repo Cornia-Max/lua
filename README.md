@@ -664,7 +664,9 @@ A separate script, `BladeBallAI.lua`. It only blocks; you move, aim and use abil
 loadstring(game:HttpGet("https://raw.githubusercontent.com/Cornia-Max/lua/refs/heads/claude/peaceful-heisenberg-0856ys/BladeBallAI.lua"))()
 ```
 
-The panel has **AUTO BLOCK** (also the `P` key), **EARLIER / LATER** (moves the press by 20 ms) and **PRESS WITH**, for when the game doesn't react to the default.
+The menu is WindUI, and it starts switched **off**. It has **Auto block** (also the `P` key), **Timing** in milliseconds, **Press with** (the F key, or a tap on the game's own block button), **Test: press block once**, and **Show the ball's path**. If WindUI can't be downloaded, a small box with the same switch appears.
+
+**What it touches.** It reads the balls and characters and presses block, at most once a frame. Versions 1.0 and 1.1 also fired the game's internal block event, up to five times a frame; someone was kicked the moment they switched it on, and that is the most likely reason. 1.2 fires no events and calls no remotes. It does not hide from the game: if the game still kicks you, stop using it there, because pushing on can get the account banned.
 
 **How it decides.** It flies the ball forward in its head, including its curve and acceleration, and presses when the time left equals your ping plus a margin. When the ball would cross from the other player to you in less than your ping, it works out when they will return it and presses for that instead. In the fastest rallies it presses every frame.
 
@@ -672,16 +674,17 @@ The panel has **AUTO BLOCK** (also the `P` key), **EARLIER / LATER** (moves the 
 
 | | This script | Distance rule |
 |---|---|---|
-| Ball at 100 studs/s | 98.6% | 71% |
-| 200 | 96.5% | 81% |
-| 400 | 96.0% | 79% |
-| 700 | 99.6% | 55% |
-| 1000 | 99.7% | 29% |
-| One on one, 60 blocks in a row, up to 900 studs/s | 41% | 0% |
-| Eight-player round won | 31% | 1% |
+| Ball at 100 studs/s | 98% | 71% |
+| 200 | 96% | 82% |
+| 400 | 96% | 80% |
+| 700 | 99% | 55% |
+| 1000 | 99% | 31% |
+| One on one, 60 blocks in a row, up to 900 studs/s | 37% | 0% |
+| Point blank (10 to 25 studs) at 900 studs/s, 40 blocks in a row | 26% | 0% |
+| Eight-player round won | 28% | 1% |
 
 Most lost eight-player rounds end on a ball whose whole flight was shorter than the ping, from someone who could have sent it to anyone. No reaction covers that.
 
-Version 1.1.0 adds several presses inside a frame for point-blank rallies, a check of the reported ball speed, a warning when you are too close for your frame rate, and the drawn ball path. Point blank (10 to 25 studs) at 900 studs/s it wins 40 in a row 46% of the time against 25% before; the table above was measured on 1.0.0.
+Point blank, more than half of the losses at 900 studs/s are balls that go out and back within a single frame. No press fits in there; the menu says how far to back up. 1.1 won more of these (46%) with its extra presses inside a frame, which were removed in 1.2.
 
 None of this has been run in the live game.
