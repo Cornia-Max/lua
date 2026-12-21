@@ -2226,5 +2226,52 @@ do
   check("its own dash in from 14 studs is curved", it7.dash == "front" and it7.dashCurve ~= nil, tostring(it7.dash) .. " " .. tostring(it7.dashCurve))
 end
 
+-- 63. leaping moves (3.5.2): someone in the air and coming at us
+do
+  local function leaper(kit, z, vz, vy)
+    return foe(1, 0, z, { kit = kit, pos = v(0, 9, z), vel = v(0, vy or 10, vz), look = { x = 0, z = 1 } })
+  end
+  -- Brutal Demon's Grand Slam: a guard doesn't stop it
+  local b = quick()
+  b.ready.front = 99
+  b:update(snap(0, me(), { foe(1, 0, -17, { kit = "BrutalDemon", look = { x = 0, z = 1 } }) }), 0.05)
+  b.ready.front = 0
+  local it = b:update(snap(0.05, me(), { leaper("BrutalDemon", -16, 14) }), 0.05)
+  check("Brutal Demon in the air and coming: read as Grand Slam", it.threat == "leap" and string.find(tostring(it.reason), "Grand Slam", 1, true) ~= nil,
+    tostring(it.threat) .. " " .. tostring(it.reason))
+  check("side dash out from under it", it.dash == "left" or it.dash == "right", it.dash)
+  local b2 = quick()
+  b2.ready.front = 99
+  b2:update(snap(0, me(), { foe(1, 0, -17, { kit = "BrutalDemon", look = { x = 0, z = 1 } }) }), 0.05)
+  b2.ready.front, b2.ready.side = 0, 99
+  local it2 = b2:update(snap(0.05, me(), { leaper("BrutalDemon", -16, 14) }), 0.05)
+  check("no side dash: not the guard (it can't be blocked), a back dash", it2.block ~= true and it2.dash == "back", tostring(it2.dash) .. " " .. tostring(it2.state))
+  -- Martial Artist's Head First (Whirlwind Drop already used): a guard stops its grab
+  local b3 = quick()
+  b3.ready.front, b3.ready.side = 99, 99
+  -- (far away on the first look, so nothing of ours is in progress when the leap comes)
+  b3:update(snap(0, me(), { foe(1, 0, -40, { kit = "MartialArtist", look = { x = 0, z = 1 } }) }), 0.05)
+  b3.mem[1].moveCd = { ["Whirlwind Drop"] = 99 }
+  local it3 = b3:update(snap(0.05, me(), { leaper("MartialArtist", -8, 12) }), 0.05)
+  check("Martial Artist's Head First coming with no side dash left: guard up", it3.threat == "leap" and it3.block == true,
+    tostring(it3.threat) .. " " .. tostring(it3.state) .. " " .. tostring(it3.reason))
+  -- someone it can't name: a running jump is nothing, faster than a run is a leap
+  local b4 = quick()
+  b4.ready.front = 99
+  b4:update(snap(0, me(), { foe(1, 0, -17, { look = { x = 0, z = 1 } }) }), 0.05)
+  local it4 = b4:update(snap(0.05, me(), { foe(1, 0, -16, { pos = v(0, 9, -16), vel = v(0, 10, 16), look = { x = 0, z = 1 } }) }), 0.05)
+  check("a plain running jump from an unknown character is left alone", it4.threat ~= "leap", it4.threat)
+  local b5 = quick()
+  b5.ready.front = 99
+  b5:update(snap(0, me(), { foe(1, 0, -17, { look = { x = 0, z = 1 } }) }), 0.05)
+  local it5 = b5:update(snap(0.05, me(), { foe(1, 0, -16, { pos = v(0, 9, -16), vel = v(0, 10, 28), look = { x = 0, z = 1 } }) }), 0.05)
+  check("in the air and faster than any run: a leap, whoever it is", it5.threat == "leap" and it5.dash ~= nil, tostring(it5.threat))
+  -- a body we launched is not leaping at us
+  local b6 = quick()
+  b6.ready.front = 99
+  local it6 = b6:update(snap(0, me(), { foe(1, 0, -6, { kit = "BrutalDemon", pos = v(0, 9, -6), vel = v(0, 10, 14), ragdolled = true }) }), 0.05)
+  check("someone knocked into the air isn't read as leaping", it6.threat ~= "leap", it6.threat)
+end
+
 print(string.format("brain spec: %d passed, %d failed", passed, failed))
 if failed > 0 then error("brain spec failed") end

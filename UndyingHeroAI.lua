@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   UNDYING HERO AI  ::  an AI that plays The Strongest Battlegrounds
-  Version 3.5.1-exp   (single-file build)
+  Version 3.5.2-exp   (single-file build)
 ================================================================================
 
   WHAT THIS IS
@@ -71,6 +71,14 @@
       their dash up and its own on cooldown, it walks in behind its guard.
       A guard stops a forward dash and leaves them stuck in front of it.
       Its own dash in arcs from the side when thrown from 11 studs or more.
+    * LEAPING MOVES (3.5.2). Someone in the air and coming at it is doing a
+      leaping move: a slam, a dive, a jumping grab (Brutal Demon's Grand
+      Slam, Monster Form's Doom Dive, Martial Artist's Whirlwind Drop and
+      Head First, Destructive Cyborg's Jet Dive). Faster than any run it is
+      read as one whoever they play; slower, when their character has such
+      a move ready. It side-dashes out from under it. With no side dash it
+      guards, unless that character's leap is one a guard doesn't stop:
+      then it back-dashes or gets out on foot.
     * IT READS THEIR CHARACTER. An animation it can't name, from a character
       it knows, standing free, looking at it and inside the reach of one of
       that character's moves that isn't cooling down, is read as that move
@@ -478,7 +486,7 @@ local Brain = (function()
 --@@BRAIN_BEGIN
 local Brain = {}
 Brain.__index = Brain
-Brain.VERSION = "3.5.1-exp"
+Brain.VERSION = "3.5.2-exp"
 
 local sqrt, abs, floor, exp, log = math.sqrt, math.abs, math.floor, math.exp, math.log
 local cos, sin = math.cos, math.sin
@@ -1792,6 +1800,7 @@ Brain.DEFAULTS = {
   counterReads = true,     -- throw the counter on a confident rhythm read, not only on a seen swing
   respectDist = 24,        -- how far to stay from an awakened enemy
   rushRange = 26,          -- a forward dash covers about 20 studs and is seen a moment late: read it from here
+  readLeaps = true,        -- someone in the air and coming at us is doing a leaping move (a slam, a dive, a jumping grab)
   guardWalk = true,        -- someone who has dashed in at us before, with their dash up: walk in behind the guard
   useDownslam = false,     -- jump-timed strings (3 M1s, jump, M1). Off: the timing doesn't hold up in the live game
   juke = false,            -- side dash in and out of their forward-dash range in neutral (1v1 only)
@@ -2776,6 +2785,25 @@ function Brain:_likelyMove(o, m, sw, now)
   return best
 end
 
+-- LEAPING MOVES: the user jumps or dives at you and comes down on you with
+-- a slam, a kick or a grab (Brutal Demon's Grand Slam, Monster Form's Doom
+-- Dive, Martial Artist's Whirlwind Drop and Head First, Destructive Cyborg's
+-- Jet Dive, Undying Hero's Sky High). Seen as someone in the air and coming
+-- at us. Returns the one of their character's that is up, if any.
+local LEAPS = { ["Grand Slam"] = true, ["Doom Dive"] = true, ["Whirlwind Drop"] = true, ["Head First"] = true,
+                ["Jet Dive"] = true, ["Sky High"] = true }
+function Brain:_theirLeap(o, now)
+  local kit, m = o._kit, o._m
+  if not kit or not m then return nil end
+  local list = kit.moves or {}
+  if o.awakened and kit.awakened then list = kit.awakened end
+  for i = 1, #list do
+    local mv = list[i]
+    if mv and LEAPS[mv.name] and ((m.moveCd and m.moveCd[mv.name]) or 0) <= now then return mv end
+  end
+  return nil
+end
+
 -- Their most dangerous move that is up and reaches us from where they stand
 -- (for the label, and for not walking into it).
 function Brain:_theirReach(o, now)
@@ -3381,6 +3409,39 @@ function Brain:_threat(foes, projectiles, me, now)
       -- to be coming our way)
       local rush = (o._d < 9 and o._facing > 0.6 and closing > 24)
         or (o._d < (cfg.rushRange or 26) and o._facing > 0.5 and (closing > 30 or (dashing and closing > 6)))
+      -- IN THE AIR AND COMING AT US: a leaping move. Faster than any run it
+      -- is one whoever they play; slower, it is one when their character
+      -- has such a move and it isn't cooling down (a plain running jump
+      -- from anyone else is left alone).
+      local up = (o.pos.y or 0) - (me.pos.y or 0)
+      local vy = 0
+      if o.vel and fin(o.vel.y) then vy = o.vel.y end
+      local air = up > 3 or vy > 15
+      local leap = nil
+      if cfg.readLeaps and air and o._facing > 0.4 and o._d < 30 then
+        local lm = self:_theirLeap(o, now)
+        if closing > 24 or (lm and closing > 8 and o._d <= (tonumber(lm.range) or 10) + 10) then
+          leap = { kind = "leap", src = o, d = o._d, name = lm and lm.name or nil,
+                   hard = lm ~= nil and (lm.unblockable or lm.grab) and true or false }
+        end
+      end
+      if leap and self:_noticed("l" .. tostring(o.id), now) then
+        local score = 10 - o._d * 0.2
+        if score > bestScore then
+          bestScore = score
+          best = leap
+          if leap.name and o._m then
+            -- that move is spent: the next time they are in the air it is something else
+            o._m.moveCd = o._m.moveCd or {}
+            if now - (o._m.leapT or -100) > 1.5 then
+              local lm = self:_theirLeap(o, now)
+              if lm then o._m.moveCd[lm.name] = now + (tonumber(lm.cd) or 15) end
+            end
+            o._m.leapT = now
+          end
+        end
+        rush = false
+      end
       if rush then
         -- this player dashes in: remembered (and saved), so the next one is expected
         local mm = o._m
@@ -4562,6 +4623,47 @@ function Brain:_defend(it, me, foes, threat, free, now, lat)
       return true
     end
     self:_setState(it, "EVADE", "backing off a grab")
+    return true
+  end
+
+  -- a leaping move coming down on us (a slam, a dive, a jumping grab): out
+  -- from under it with a side dash. No side dash: the guard, unless their
+  -- character's leap is one a guard doesn't stop, then a back dash or out on foot.
+  if threat.kind == "leap" then
+    self.route = nil
+    self.stats.leapsRead = (self.stats.leapsRead or 0) + 1
+    local what = tostring(threat.name or "a leaping move")
+    if cfg.autoDash and free and self:_isReady("side", me) then
+      self.blocking = false
+      self:_dash(it, self:_sideFor(it, me, threat.src), "side", cfg.sideDashCooldown)
+      self:_setState(it, "EVADE", what .. " coming down: side dash out from under it")
+      return true
+    end
+    if threat.hard then
+      self.blocking = false
+      if cfg.autoDash and free and self:_isReady("front", me) then
+        self:_dash(it, "back", "front", cfg.frontDashCooldown)
+        self:_setState(it, "EVADE", what .. " can't be blocked: back dash out from under it")
+        return true
+      end
+      it._flee = threat.src
+      self:_setState(it, "EVADE", what .. " can't be blocked: getting out from under it")
+      return true
+    end
+    if cfg.autoBlock and (free or self.blocking) then
+      it.block = true
+      faceDanger(it, me, threat)
+      if not self.blocking then
+        self.blocking = true
+        self.blockStart = now
+        self.stats.block = self.stats.block + 1
+      end
+      self.blockUntil = now + 0.3
+      self:_setState(it, "BLOCK", what .. " coming down: guard up")
+      return true
+    end
+    it._flee = threat.src
+    self:_setState(it, "EVADE", what .. " coming down: getting out from under it")
     return true
   end
 
@@ -6338,6 +6440,7 @@ function Brain:_finish(it, me, foes, tgt, snap, now)
       if tgt.moveGuess then sees = sees .. "? (read from their character)" end
       if tgt.attackUnblockable then sees = sees .. " (can't be blocked)" end
       if tgt.attackArmor then sees = sees .. " (armored)" end
+    elseif it.threat == "leap" and it.threatId == tgt.id then sees = "leaping in"
     elseif tgt._whiffAge then sees = "swing out of reach"
     elseif tgt.recovering then sees = "recovering"
     elseif tgt.action == "dash" then sees = "dashing"
