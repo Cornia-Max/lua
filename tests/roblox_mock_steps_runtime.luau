@@ -775,6 +775,14 @@ elseif CASE == "sees" then
   check("the wall beside it reaches the brain", snap.self.wallDir ~= nil and snap.self.wallDir.x > 0.9 and math.abs(snap.self.wallDist - 2) < 0.5,
     snap.self.wallDist)
   workspace.Raycast = realRay
+  -- the id of whatever animation a player starts reaches the brain (it is how an attack that hits us is learned)
+  local _, _, _, an2 = addPlayer("Other", MyRoot.Position + Vector3.new(6, 0, -6))
+  RunFrames(40)
+  an2.AnimationPlayed:Fire(NewTrack("rbxassetid://424242", 1.0))
+  RunFrames(3)
+  local seenId = nil
+  for _, x in ipairs(snap.others) do if x.name == "Other" then seenId = x.animId end end
+  check("an unknown animation's id reaches the brain", seenId ~= nil and string.find(tostring(seenId), "424242", 1, true) ~= nil, tostring(seenId))
 elseif CASE == "close" then
   ----------------------------------------------------------------------------
   -- the X on the WindUI window hides the menu; it doesn't remove it

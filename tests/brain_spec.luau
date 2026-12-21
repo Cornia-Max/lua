@@ -2366,5 +2366,69 @@ do
   check("their ping is shown", itp.debug.theirPing == 180, itp.debug.theirPing)
 end
 
+-- 65. 3.5.5: it learns the attacks that hit it
+do
+  local function unknown(id, at, extra)
+    local e = { action = "skill", attacking = true, attackKind = "melee", attackRange = 9, actionT = at, actionSure = false,
+                animId = id, look = { x = 0, z = 1 } }
+    for k, val in pairs(extra or {}) do e[k] = val end
+    return e
+  end
+  -- (blockGuesses = false is how the script runs in the game: an animation it can't name is not guarded)
+  local b = quick({ autoCounter = false, blockGuesses = false })
+  b.ready.front = 99
+  -- an animation it can't name: ignored the first time
+  b:update(snap(0, me(), { foe(1, 0, -7) }), 0.05)
+  local it1 = b:update(snap(1.0, me(), { foe(1, 0, -7, unknown("rbxassetid://555", 1.0)) }), 0.05)
+  check("an animation it can't name is nothing the first time", it1.threat ~= "melee" and it1.threat ~= "unblock" and it1.block ~= true, tostring(it1.threat))
+  -- ... and 0.4 s later it has taken 12 off us
+  b:update(snap(1.2, me(), { foe(1, 0, -7, unknown("rbxassetid://555", 1.0)) }), 0.05)
+  local it2 = b:update(snap(1.4, me({ hp = 88 }), { foe(1, 0, -7, unknown("rbxassetid://555", 1.0)) }), 0.05)
+  local e = b.atkBook["rbxassetid://555"]
+  check("the animation that hit it is written down", e ~= nil and e.hits == 1, e and e.hits)
+  check("with how far away they were", e ~= nil and e.reach >= 7.5 and e.reach <= 9, e and e.reach)
+  check("how long it took to land", e ~= nil and e.delay > 0.3 and e.delay < 0.5, e and e.delay)
+  check("and what it took off", e ~= nil and math.abs(e.dmg - 12) < 0.01, e and e.dmg)
+  check("the label says what hit it and how", it2.debug.hitBy ~= nil and string.find(it2.debug.hitBy, "-12", 1, true) ~= nil
+    and string.find(it2.debug.hitBy, "in the open", 1, true) ~= nil, it2.debug.hitBy)
+  -- the next time anyone starts that animation it is an attack
+  b.ready.side = 0
+  for i = 1, 30 do b:update(snap(1.4 + i * 0.05, me({ hp = 88 }), { foe(1, 0, -7) }), 0.05) end
+  local it3 = b:update(snap(5.0, me({ hp = 88 }), { foe(1, 0, -7, unknown("rbxassetid://555", 5.0)) }), 0.05)
+  check("next time that animation is an attack: stepped out of", it3.threat == "melee" and (it3.dash == "left" or it3.dash == "right"),
+    tostring(it3.threat) .. " " .. tostring(it3.state))
+  check("the label says it learned it", string.find(tostring(it3.debug.sees), "learned", 1, true) ~= nil, it3.debug.sees)
+  -- another unknown animation is still nothing
+  local b2 = quick({ autoCounter = false, blockGuesses = false })
+  b2.ready.front = 99
+  b2:importTraining(b:exportTraining())
+  check("what it learned is saved and loaded", b2.atkBook["rbxassetid://555"] ~= nil and b2.atkBook["rbxassetid://555"].hits == 1)
+  b2:update(snap(0, me(), { foe(1, 0, -7) }), 0.05)
+  local it4 = b2:update(snap(1.0, me(), { foe(1, 0, -7, unknown("rbxassetid://777", 1.0)) }), 0.05)
+  check("a different animation it can't name is still left alone", it4.threat ~= "melee" and it4.threat ~= "unblock", tostring(it4.threat))
+  local it5 = b2:update(snap(3.0, me(), { foe(1, 0, -7, unknown("rbxassetid://555", 3.0)) }), 0.05)
+  check("the learned one is recognised on the next run too", it5.threat == "melee", tostring(it5.threat))
+  -- it got through the guard: next time it isn't guarded
+  local c = quick({ autoCounter = false, dodgeFirst = false, blockGuesses = false })
+  c.ready.front, c.ready.side = 99, 99
+  c:update(snap(0, me(), { foe(1, 0, -5) }), 0.05)
+  c:update(snap(1.0, me(), { foe(1, 0, -5, unknown("rbxassetid://888", 1.0)) }), 0.05)
+  c.blocking = true
+  c:update(snap(1.3, me({ hp = 80 }), { foe(1, 0, -5, unknown("rbxassetid://888", 1.0)) }), 0.05)
+  check("a hit that came through the guard is remembered as one", c.atkBook["rbxassetid://888"] ~= nil and c.atkBook["rbxassetid://888"].thru == 1)
+  c.blocking = false
+  for i = 1, 30 do c:update(snap(1.3 + i * 0.05, me({ hp = 80 }), { foe(1, 0, -5) }), 0.05) end
+  local it6 = c:update(snap(5.0, me({ hp = 80 }), { foe(1, 0, -5, unknown("rbxassetid://888", 5.0)) }), 0.05)
+  check("next time it isn't guarded: it gets out", it6.threat == "unblock" and it6.block ~= true, tostring(it6.threat) .. " " .. tostring(it6.state))
+  -- seen many times and it only ever hit once: not an attack
+  local d = quick({ autoCounter = false, blockGuesses = false })
+  d.atkBook["rbxassetid://999"] = { n = 12, hits = 1, dmg = 5, reach = 8, delay = 0.3, thru = 0, air = 0 }
+  d.ready.front = 99
+  d:update(snap(0, me(), { foe(1, 0, -7) }), 0.05)
+  local it7 = d:update(snap(1.0, me(), { foe(1, 0, -7, unknown("rbxassetid://999", 1.0)) }), 0.05)
+  check("an animation seen a dozen times that hit once is not treated as an attack", it7.threat ~= "melee" and it7.threat ~= "unblock", tostring(it7.threat))
+  check("the count of learned attacks is reported", b:learned().attacks == 1 and b:learned().hitsTaken == 1)
+end
+
 print(string.format("brain spec: %d passed, %d failed", passed, failed))
 if failed > 0 then error("brain spec failed") end

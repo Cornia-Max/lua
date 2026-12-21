@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   UNDYING HERO AI  ::  an AI that plays The Strongest Battlegrounds
-  Version 3.5.4-exp   (single-file build)
+  Version 3.5.5-exp   (single-file build)
 ================================================================================
 
   WHAT THIS IS
@@ -105,6 +105,16 @@
       walls and rocks. It walks round one that is in its way, and the
       thinking view draws them (grey), the effects on the ground (purple)
       and what each player is doing, who they play and how high they are.
+    * IT LEARNS WHAT HITS IT (3.5.5). Every time its health drops, the
+      animation the attacker started just before is written down under its
+      id: how far away they were, how long it took to land, how much it
+      took off, whether it came through the guard or from the air. The next
+      time anyone starts that animation it is an attack with that reach and
+      timing, guarded or dodged as what it is, even though the script has
+      no name for it. The label says what the last hit was and how it got
+      through (from behind, through the guard, in their combo, while it was
+      attacking, in the open). Saved with the training and listed in the
+      readable weights file.
     * IT READS THEIR CHARACTER. An animation it can't name, from a character
       it knows, standing free, looking at it and inside the reach of one of
       that character's moves that isn't cooling down, is read as that move
@@ -523,7 +533,7 @@ local Brain = (function()
 --@@BRAIN_BEGIN
 local Brain = {}
 Brain.__index = Brain
-Brain.VERSION = "3.5.4-exp"
+Brain.VERSION = "3.5.5-exp"
 
 local sqrt, abs, floor, exp, log = math.sqrt, math.abs, math.floor, math.exp, math.log
 local cos, sin = math.cos, math.sin
@@ -1841,6 +1851,7 @@ Brain.DEFAULTS = {
   counterRead = true,      -- while guarding their string: the counter goes out just before their next punch is due
   counterBan = 30,         -- seconds without countering a player who punished our counter
   comboBreak = true,       -- being comboed: an opening (they left the ground, or paused) is taken to counter or dash out
+  learnAttacks = true,     -- an animation that was followed by us losing health is remembered as an attack (how far, how fast, through a guard or not)
   readLeaps = true,        -- someone in the air and coming at us is doing a leaping move (a slam, a dive, a jumping grab)
   guardWalk = false,       -- walk in behind the guard against someone who has dashed in before (off: it guarded far too much)
   idleGuard = false,       -- guard while our own string is on cooldown and they stand in reach (off: guard only what is thrown)
@@ -1967,6 +1978,7 @@ function Brain:reset()
   self.routeBook = self.routeBook or {}     -- what has worked on each opponent (kept across resets)
   self.routeFail = self.routeFail or {}     -- combos that failed on each opponent, and when
   self.moveBook = self.moveBook or {}       -- per opponent, per move: thrown and landed (kept across resets, saved)
+  self.atkBook = self.atkBook or {}         -- animations that have hit us: what each one does (kept across resets, saved)
   self.profiles = self.profiles or {}       -- what is known about each player (kept across resets, saved by the host)
   -- the attack predictor: will this player start an attack in the next 0.4 s?
   -- Inputs: the last netHistory looks at the player (their recent behaviour,
@@ -2141,7 +2153,7 @@ function Brain:exportTraining()
       bb[l][j] = r4(self.net.b[l][j])
     end
   end
-  return { v = 2, profiles = self.profiles, routeBook = self.routeBook, moveBook = self.moveBook,
+  return { v = 2, profiles = self.profiles, routeBook = self.routeBook, moveBook = self.moveBook, atkBook = self.atkBook,
            net = { sizes = self.net.sizes, w = w, b = bb, steps = self.net.steps,
                    acc = self.netAcc, samples = self.netSamples } }
 end
@@ -2164,6 +2176,18 @@ function Brain:importTraining(t)
           end
           if okE then mine.emb = e end
         end
+        n = n + 1
+      end
+    end
+  end
+  if type(t.atkBook) == "table" then
+    local n = 0
+    for id, e in pairs(t.atkBook) do
+      if n < 300 and type(id) == "string" and type(e) == "table" and fin(e.hits) and fin(e.n) and e.hits >= 0 then
+        self.atkBook[id] = { n = math.max(e.n, 1), hits = e.hits, dmg = fin(e.dmg) and e.dmg or 0,
+          reach = fin(e.reach) and clamp(e.reach, 0, 40) or 6, delay = fin(e.delay) and clamp(e.delay, 0.05, 1.6) or 0.3,
+          thru = fin(e.thru) and e.thru or 0, air = fin(e.air) and e.air or 0,
+          name = type(e.name) == "string" and e.name or nil, kit = type(e.kit) == "string" and e.kit or nil }
         n = n + 1
       end
     end
@@ -2312,7 +2336,62 @@ function Brain:learned()
   for _ in pairs(self.profiles) do players = players + 1 end
   return { players = players, observed = self.stats.observed or 0, hitsWatched = self.stats.hitsWatched or 0,
            myHits = self.stats.hitsSeen or 0, sims = self.stats.sims or 0, losses = self.stats.lossesLearned or 0,
-           weights = self.net:count(), samples = self.netSamples, steps = self.net.steps, acc = self.netAcc }
+           weights = self.net:count(), samples = self.netSamples, steps = self.net.steps, acc = self.netAcc,
+           attacks = (function()
+             local n = 0
+             for _ in pairs(self.atkBook) do n = n + 1 end
+             return n
+           end)(), hitsTaken = self.stats.hitsTaken or 0 }
+end
+
+-- THE ATTACKS THAT HIT US. Every time our health drops, the animation the
+-- attacker started just before is written down under its id: how far away
+-- they were when it began, how long it took to land, how much it took off
+-- us, whether it came through our guard, whether they were in the air. The
+-- next time anyone starts that animation it is no longer "something
+-- unknown": it is an attack with that reach and that timing, guarded or
+-- dodged as what it is. Saved with the training.
+function Brain:_learnAttack(o, loss, now, me)
+  local m = o._m
+  local la = m and m.lastAnim
+  if not la then return end
+  local book = self.atkBook
+  local e = book[la.id]
+  if not e then
+    local count = 0
+    for _ in pairs(book) do count = count + 1 end
+    if count >= 300 then return end
+    e = { n = 1, hits = 0, dmg = 0, reach = 0, delay = 0.3, thru = 0, air = 0 }
+    book[la.id] = e
+  end
+  e.hits = e.hits + 1
+  local k = math.min(e.hits, 5)
+  e.dmg = e.dmg + (loss - e.dmg) / k
+  if la.d + 1 > e.reach then e.reach = math.min(la.d + 1, 40) end
+  local took = clamp(now - la.t - (self.lat or 0) * 0.5, 0.05, 1.6)
+  e.delay = e.delay + (took - e.delay) / k
+  if self.blocking then e.thru = e.thru + 1 end
+  if la.air then e.air = e.air + 1 end
+  e.name = la.name or e.name
+  e.kit = o.kit or e.kit
+  -- how it got us
+  local how = "in the open"
+  local behind = me.look and fin(me.look.x) and fin(me.look.z) and (me.look.x * o._ux + me.look.z * o._uz) < -0.2
+  if self.blocking and not behind then how = "through the guard"
+  elseif behind then how = "from behind"
+  elseif me.stunned or me.ragdolled then how = "in their combo"
+  elseif now < self.lockUntil or now - self.lastM1 < 0.4 then how = "while attacking (theirs landed first)"
+  elseif la.air then how = "from the air" end
+  local what = e.name
+  if not what then
+    what = "an attack it couldn't name"
+    if o._kit then what = "one of " .. tostring(o._kit.name) .. "'s attacks" end
+  end
+  self.lastHitBy = { who = o.name, what = what, dmg = loss, t = now, how = how, id = la.id }
+  self.stats.hitsTaken = (self.stats.hitsTaken or 0) + 1
+  self.hitHow = self.hitHow or {}
+  self.hitHow[how] = (self.hitHow[how] or 0) + 1
+  self.trainingDirty = true
 end
 
 function Brain:thinkingSpace()
@@ -2756,6 +2835,24 @@ function Brain:_vet(o, m, me, now, lat)
     -- reach of one of that character's moves that isn't cooling down: it is
     -- read as that move, the most dangerous one that fits, and answered as
     -- that move is answered (a guard, or a dash when a guard doesn't stop it).
+    -- AN ANIMATION THAT HAS HIT US BEFORE (the attack book): an attack with
+    -- the reach and timing it showed then, through a guard if that is how it
+    -- got us. (One seen many times that only ever hit once is left alone.)
+    local known = nil
+    if self.cfg.learnAttacks and sw.what == "swing" and o.animId ~= nil then known = self.atkBook[tostring(o.animId)] end
+    if known and known.hits >= 1 and known.hits * 5 >= known.n and (o._facing or 0) > 0.3
+       and age < (known.delay or 0.3) + 0.45 then
+      o.attacking, o.attackKind = true, "melee"
+      o.attackRange = math.max(known.reach or 6, 5)
+      o.moveName = o.moveName or known.name or "an attack that hit it before"
+      o.moveLearned = true
+      if (known.thru or 0) >= 1 and (known.thru or 0) * 2 >= known.hits then o.attackUnblockable = true end
+      if not sw.learnedSeen then
+        sw.learnedSeen = true
+        self.stats.learnedReads = (self.stats.learnedReads or 0) + 1
+      end
+      return
+    end
     local mv = nil
     if self.cfg.readKit and sw.what == "swing" and o.action == "skill" then mv = self:_likelyMove(o, m, sw, now) end
     if mv and age < (mv.windup or 0.2) + 0.8 then
@@ -3279,6 +3376,12 @@ function Brain:_perceive(snap, me, now)
             m.hasCounter = kc or m.sawCounter == true
             m.reflects = kr
           end
+          if o.animId ~= nil and fin(o.actionT) and (m.lastAnim == nil or m.lastAnim.t ~= o.actionT) then
+            m.lastAnim = { id = tostring(o.animId), t = o.actionT, d = d, air = ((o.pos.y or 0) - (me.pos.y or 0)) > 3,
+                           name = o.moveName, sure = o.actionSure ~= false }
+            local known = self.atkBook[m.lastAnim.id]
+            if known then known.n = known.n + 1 end
+          end
           self:_judgeHit(o, m, now, self.lat or 0)
           self:_vet(o, m, me, now, self.lat or 0)
           if snap.guessing then
@@ -3355,6 +3458,24 @@ function Brain:_trackDamage(me, foes, now)
       if o._d < 14 and o.attacking and o._facing > 0.2 then culprit = o; break end
     end
     self.hitMeT = now
+    -- whoever started an animation most recently (and not a flinch from a
+    -- hit of ours) is the one that did it: that animation is an attack
+    if self.cfg.learnAttacks then
+      local best, bestT = nil, -HUGE
+      for i = 1, #foes do
+        local o = foes[i]
+        local la = o._m.lastAnim
+        local sw = o._m.swing
+        local flinch = sw ~= nil and la ~= nil and sw.inst == la.t and sw.what == "react"
+        if la and not flinch and o._d < 30 and now - la.t > 0.03 and now - la.t < 1.8 and la.t > bestT then
+          best, bestT = o, la.t
+        end
+      end
+      if best then
+        self:_learnAttack(best, loss, now, me)
+        if not culprit then culprit = best end
+      end
+    end
     if not culprit then
       -- (not on whoever happens to be nearest: a shot that lands after its
       -- animation, an effect or a fall made a passer-by the target)
@@ -6625,6 +6746,7 @@ function Brain:_finish(it, me, foes, tgt, snap, now)
       if tgt.action == "m1" then sees = "punch " .. tostring(sw and sw.n or 1)
       else sees = tostring(tgt.moveName or tgt.action or "attack") end
       if tgt.moveGuess then sees = sees .. "? (read from their character)" end
+      if tgt.moveLearned then sees = sees .. " (learned: it hit us before)" end
       if tgt.attackUnblockable then sees = sees .. " (can't be blocked)" end
       if tgt.attackArmor then sees = sees .. " (armored)" end
     elseif it.threat == "leap" and it.threatId == tgt.id then sees = "leaping in"
@@ -6657,6 +6779,10 @@ function Brain:_finish(it, me, foes, tgt, snap, now)
     if now - last < 1.5 then
       if last == hitT then dbg.lastHit = "landed" elseif last == missT then dbg.lastHit = "missed" else dbg.lastHit = "no damage (guard?)" end
     end
+  end
+  local hb = self.lastHitBy
+  if hb and now - hb.t < 3 then
+    dbg.hitBy = tostring(hb.who) .. ": " .. tostring(hb.what) .. " (-" .. floor(hb.dmg + 0.5) .. ", " .. tostring(hb.how) .. ")"
   end
   if self.thought and now - self.thought.t < 1.2 then dbg.thinks = self.thought.text end
   if tgt and tgt._m and tgt._m.pAtk then dbg.pAtk2 = tgt._m.pAtk end
@@ -7674,6 +7800,7 @@ local function main()
             end
           end)
           info.action, info.kind, info.range, info.start = action, kind, range, t
+          info.id = id
           info.sure, info.track = sure == true, trackObj
           -- a punch animation the game itself names (known by id): what the M1 watchdog looks for on us
           if action == "m1" and sure == true then info.m1T = t end
@@ -8395,6 +8522,22 @@ local function main()
       add("  " .. key .. ": " .. table.concat(parts, ", "))
     end
     add("")
+    add("ATTACKS THAT HAVE HIT IT (by animation id: learned from being hit)")
+    local ids = {}
+    for id in pairs(brain.atkBook or {}) do ids[#ids + 1] = id end
+    table.sort(ids, function(a, b) return (brain.atkBook[a].hits or 0) > (brain.atkBook[b].hits or 0) end)
+    for _, id in ipairs(ids) do
+      local e = brain.atkBook[id]
+      add(string.format("  %s%s: hit %d times of %d seen, about %.0f damage, from up to %.0f studs, lands %.2f s after it starts%s%s",
+        id, e.name and (" (" .. e.name .. ")") or (e.kit and (" (" .. e.kit .. ")") or ""), e.hits or 0, e.n or 0, e.dmg or 0,
+        e.reach or 0, e.delay or 0, (e.thru or 0) > 0 and (", through the guard " .. e.thru .. " times") or "",
+        (e.air or 0) > 0 and (", from the air " .. e.air .. " times") or ""))
+    end
+    local hows = {}
+    for how, n in pairs(brain.hitHow or {}) do hows[#hows + 1] = how .. " " .. n end
+    table.sort(hows)
+    if #hows > 0 then add("  how the hits got through this run: " .. table.concat(hows, ", ")) end
+    add("")
     add("EVERY WEIGHT (one line per neuron: its bias, then the weight on each of its inputs)")
     if net and net.w then
       for l = 1, #net.w do
@@ -8660,6 +8803,7 @@ local function main()
       "Hits it watched players land: " .. tostring(lg.hitsWatched) .. "   its own hits confirmed: " .. tostring(lg.myHits),
       "Players in its training: " .. tostring(lg.players) .. "   losses it learned from: " .. tostring(lg.losses),
       "Exchanges simulated: " .. tostring(lg.sims),
+      "Hits it has taken this run: " .. tostring(lg.hitsTaken) .. "   attacks learned from being hit: " .. tostring(lg.attacks),
       string.format("Neural network: %d weights, %d samples, %d learning steps, right %d%% of the time",
         lg.weights, lg.samples, lg.steps, math.floor(lg.acc * 100 + 0.5)),
       "Live learning is " .. (brain.cfg.learnLive and "ON" or (Perf.userLearn and "PAUSED (minimum speed mode)" or "OFF")),
@@ -8984,6 +9128,7 @@ local function main()
         -- when the animation started, and whether its meaning is known or a guess
         if acting then
           o.actionT = info.start
+          o.animId = info.id
           o.actionSure = info.sure == true
         end
         -- which move it is (known by id or name), and whether a guard stops it
@@ -9531,6 +9676,7 @@ local function main()
       if dbg and dbg.theirPing then txt = txt .. "\ntheir ping " .. tostring(dbg.theirPing) .. " ms" end
       if dbg and dbg.sees and dbg.sees ~= "-" then txt = txt .. "\nsees: " .. tostring(dbg.sees) end
       if dbg and dbg.lastHit then txt = txt .. "\nlast punch: " .. tostring(dbg.lastHit) end
+      if dbg and dbg.hitBy then txt = txt .. "\nhit by " .. tostring(dbg.hitBy) end
       if dbg and dbg.thinks then txt = txt .. "\nthinks: " .. tostring(dbg.thinks) end
       if dbg and (dbg.around or 0) > 1 then
         txt = txt .. "\n" .. tostring(dbg.around) .. " around"
