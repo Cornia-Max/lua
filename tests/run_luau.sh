@@ -46,7 +46,7 @@ if [ -f tests/roblox_mock.luau ]; then
   done
 
   echo "== runtime bugs: one case each, from a freshly loaded script =="
-  for c in lock perf stun watchdog lag ult rate jump badmodel menu training sees close; do
+  for c in lock perf stun watchdog lag ult rate jump badmodel menu training sees close blast; do
     { echo "MockCase = '$c'"
       cat tests/roblox_mock.luau UndyingHeroAI.lua tests/roblox_mock_steps_runtime.luau; } > build/roblox_mock_runtime.luau
     luau build/roblox_mock_runtime.luau | quiet; test "${PIPESTATUS[0]}" -eq 0

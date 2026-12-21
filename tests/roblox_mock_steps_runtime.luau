@@ -14,6 +14,7 @@
 --   training  "Forget all training" forgets the network too; a failed save waits before it is tried again
 --   sees      their character by the game's name for it; awakened only by the game's flag; the wall beside us
 --   close     the X on the WindUI window hides the menu instead of removing it for good
+--   blast     a blast moved by script is seen flying at us, from behind too; a new effect in front of a facing player is their shot
 
 local passed, failed = 0, 0
 local CASE = MockCase or "lock"
@@ -791,6 +792,57 @@ elseif CASE == "close" then
   -- the script's own unload does remove it
   api.Destroy()
   check("unloading the script does destroy the window", W.Destroyed == true)
+elseif CASE == "blast" then
+  ----------------------------------------------------------------------------
+  -- a blast moved by script (anchored, no physics velocity), coming from behind
+  api.Settings.AutoPerf = false
+  local snaps, dodged, sawBlast = {}, false, false
+  taps[#taps + 1] = function(s, it)
+    for _, p in ipairs(s.projectiles or {}) do
+      if p.name == "Blast" then
+        sawBlast = p
+        if it and (it.dash ~= nil or it.block == true) then dodged = true end
+      end
+    end
+  end
+  local c = addPlayer("Rival", MyRoot.Position + Vector3.new(0, 0, -60))
+  api.SetFriend("Rival", true)            -- nobody to fight: only the blast matters
+  E["AI Enabled"]:Set(true)
+  RunFrames(20)
+  local thrown = NewInstance("Folder", "Thrown")
+  workspace:Add(thrown)
+  local blast = NewPart("Blast", MyRoot.Position + Vector3.new(0, 0, 45))
+  blast.Size = Vector3.new(3, 3, 3)
+  blast.Anchored = true
+  thrown:Add(blast)
+  -- 90 studs a second straight at our back, moved by setting its position
+  RunFrames(24, function() blast.Position = blast.Position + Vector3.new(0, 0, -1.5) end)
+  check("a script-moved blast is seen as something flying at us", sawBlast ~= false and sawBlast.scripted == true, tostring(sawBlast))
+  check("its speed is worked out from how far it moved", sawBlast and sawBlast.vel.z < -50 and sawBlast.vel.z > -140, sawBlast and sawBlast.vel.z)
+  check("it gets out of the way (or guards) though it comes from behind", dodged)
+  blast.Parent = nil
+  -- something that appears in front of a player facing us from range: taken for their shot at once
+  local guessed = false
+  taps[#taps + 1] = function(s)
+    for _, p in ipairs(s.projectiles or {}) do
+      if p.name == "Orb" then guessed = p end
+    end
+  end
+  local c2, r2 = addPlayer("Shooter", MyRoot.Position + Vector3.new(25, 0, 0))
+  api.SetFriend("Shooter", true)
+  r2.CFrame = CFrame.lookAt(r2.Position, MyRoot.Position)
+  RunFrames(20)
+  local orb = NewPart("Orb", r2.Position + Vector3.new(-3, 0, 0))
+  orb.Size = Vector3.new(2, 2, 2)
+  orb.Anchored = true
+  thrown:Add(orb)
+  RunFrames(8)
+  check("it is read as their shot the moment it appears", guessed ~= false and guessed.vel.x < -40, tostring(guessed and guessed.vel.x))
+  guessed = false
+  RunFrames(40)
+  guessed = false
+  RunFrames(10)
+  check("and dropped once it turns out not to move", guessed == false)
 else
   error("unknown MockCase " .. tostring(CASE))
 end

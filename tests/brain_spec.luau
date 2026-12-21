@@ -17,7 +17,8 @@ end
 -- from 52 on use RealNew and run on the defaults the script ships with.
 local RealNew = Brain.new
 local CLASSIC = { useDownslam = true, dodgeFirst = false, readCounters = true, dashFirst = false, freeChoice = false, readKit = false,
-                  freePunches = 2, probeWait = true, probeGap = 0.5, watchBack = false, wakePunch = false }
+                  freePunches = 2, probeWait = true, probeGap = 0.5, watchBack = false, wakePunch = false,
+                  idleGuard = true, counterMath = false, counterRead = false, comboBreak = false, readLeaps = false }
 Brain.new = function(cfg)
   local c = {}
   for k, val in pairs(CLASSIC) do c[k] = val end
@@ -2198,13 +2199,13 @@ do
     look = { x = 0, z = 1 } }) }), 0.05)
   check("no side dash ready: the guard goes up against the dash", it3.block == true, it3.state)
   -- next time, with their dash up and ours down: walk in behind the guard
-  local b4 = quick()
+  local b4 = quick({ guardWalk = true })
   b4.ready.front = 99
   -- (16 studs: outside the distances Point Blank is thrown from on the way in)
   b4:update(snap(0, me(), { foe(1, 0, -16, { look = { x = 0, z = 1 } }) }), 0.05)
   b4.mem[1].rushN = 1
   local it4 = b4:update(snap(0.05, me(), { foe(1, 0, -16, { look = { x = 0, z = 1 } }) }), 0.05)
-  check("a known dasher, their dash up, ours down: guard up on the way in", it4.block == true and it4.blockMove == true, it4.state .. " " .. tostring(it4.reason))
+  check("with the guarded walk-in switched on: a known dasher is walked up to behind the guard", it4.block == true and it4.blockMove == true, it4.state .. " " .. tostring(it4.reason))
   check("and it keeps walking at them", it4.move.z < -0.5, it4.move.z)
   -- someone who has never dashed in is walked up to normally
   local b5 = quick()
@@ -2271,6 +2272,98 @@ do
   b6.ready.front = 99
   local it6 = b6:update(snap(0, me(), { foe(1, 0, -6, { kit = "BrutalDemon", pos = v(0, 9, -6), vel = v(0, 10, 14), ragdolled = true }) }), 0.05)
   check("someone knocked into the air isn't read as leaping", it6.threat ~= "leap", it6.threat)
+end
+
+-- 64. 3.5.3: dodge rather than guard, counters that can work, a way out of combos
+do
+  -- nothing thrown at it: no guard, even with its own string on cooldown and them in reach
+  local b = quick({ useSkills = false, autoDash = false })
+  b:update(snap(0, me(), { foe(1, 0, -4, { look = { x = 0, z = 1 } }) }), 0.05)
+  b.ready.m1string = 99
+  local blocks = 0
+  for i = 1, 20 do
+    local it = b:update(snap(i * 0.05, me(), { foe(1, 0, -4, { look = { x = 0, z = 1 } }) }), 0.05)
+    if it.block then blocks = blocks + 1 end
+  end
+  check("nothing thrown at it: it doesn't stand behind its guard", blocks == 0, blocks)
+  -- a known dasher is not walked up to behind the guard any more (off by default)
+  local g = quick()
+  g.ready.front = 99
+  g:update(snap(0, me(), { foe(1, 0, -16, { look = { x = 0, z = 1 } }) }), 0.05)
+  g.mem[1].rushN = 3
+  local itg = g:update(snap(0.05, me(), { foe(1, 0, -16, { look = { x = 0, z = 1 } }) }), 0.05)
+  check("no guard on the way in by default", itg.block ~= true, itg.state)
+  -- a forward dash seen from close: the side dash when there is one
+  local r = quick()
+  r.ready.front = 99
+  r:update(snap(0, me(), { foe(1, 0, -40, { look = { x = 0, z = 1 } }) }), 0.05)
+  local itr = r:update(snap(0.05, me(), { foe(1, 0, -6, { vel = v(0, 0, 60), action = "dash", actionT = 0, actionSure = true, look = { x = 0, z = 1 } }) }), 0.05)
+  check("a dash seen from 6 studs: side dash, not the guard", (itr.dash == "left" or itr.dash == "right") and itr.block ~= true, tostring(itr.dash) .. " " .. tostring(itr.state))
+  -- the counter: only when the stance can be up in time
+  local function counterAt(age, ping)
+    local c = quick({ dodgeFirst = false, kit = "HeroHunter" })
+    c.ready.front, c.ready.side = 99, 99
+    c:update(snap(0, me(), { foe(1, 0, -40) }, { ping = ping }), 0.05)
+    local it = c:update(snap(1.0, me(), { foe(1, 0, -4, swing(1.0 - age)) }, { ping = ping }), 0.05)
+    return it, c
+  end
+  local i1 = counterAt(0.02, 0.02)
+  check("a punch seen at once on a good connection: counter", i1.state == "COUNTER", i1.state)
+  local i2, c2 = counterAt(0.02, 0.3)
+  check("the same punch at 300 ms ping: the stance would be late, so the guard", i2.state ~= "COUNTER" and i2.block == true and (c2.stats.countersHeld or 0) >= 1, i2.state)
+  local i3 = counterAt(0.18, 0.02)
+  check("a punch that has already run most of its startup: the guard", i3.state ~= "COUNTER" and i3.block == true, i3.state)
+  -- punished for a counter: that player isn't countered for a while
+  local d = quick({ dodgeFirst = false, kit = "HeroHunter" })
+  d.ready.front, d.ready.side = 99, 99
+  d:update(snap(0, me(), { foe(1, 0, -40) }, { ping = 0.02 }), 0.05)
+  local dit = d:update(snap(1.0, me(), { foe(1, 0, -4, swing(0.98)) }, { ping = 0.02 }), 0.05)
+  check("first time: it counters", dit.state == "COUNTER", dit.state)
+  for i = 1, 30 do d:update(snap(1.0 + i * 0.05, me({ hp = 80 }), { foe(1, 0, -4, { look = { x = 0, z = 1 } }) }, { ping = 0.02 }), 0.05) end
+  check("the counter was punished: remembered", (d.stats.countersPunished or 0) == 1 and (d.mem[1].noCounterUntil or 0) > 10)
+  d.ready.b4, d.lockUntil = 0, 0
+  for k in pairs(d.ready) do if string.sub(tostring(k), 1, 1) == "b" then d.ready[k] = 0 end end
+  local dit2 = d:update(snap(6.0, me({ hp = 80 }), { foe(1, 0, -4, swing(5.98)) }, { ping = 0.02 }), 0.05)
+  check("next punch from that player: the guard, not the counter", dit2.state ~= "COUNTER" and dit2.block == true, dit2.state)
+  -- the read: guarding their string, the counter goes out just before their next punch
+  local e = quick({ dodgeFirst = false, kit = "HeroHunter", counterMath = true })
+  e.ready.front, e.ready.side = 99, 99
+  e:update(snap(0, me(), { foe(1, 0, -40) }, { ping = 0.02 }), 0.05)
+  local sawRead = false
+  for i = 0, 12 do
+    local t = 1.0 + i * 0.02
+    -- (their punch began 0.2 s before we first see it here: too late to react to, so it is guarded)
+    local it = e:update(snap(t, me(), { foe(1, 0, -4, swing(0.8, { kit = "HeroHunter" })) }, { ping = 0.02 }), 0.02)
+    if it.state == "COUNTER" then sawRead = true end
+  end
+  check("guarding a string: the counter is thrown for their next punch", sawRead and (e.stats.counterReads or 0) == 1, tostring(e.stats.counterReads))
+  -- comboed, and they leave the ground: the way out
+  local f = quick({ kit = "HeroHunter" })
+  f:update(snap(0, me(), { foe(1, 0, -4, swing(0)) }), 0.05)
+  f:update(snap(0.05, me({ hp = 95 }), { foe(1, 0, -4, swing(0)) }), 0.05)          -- they hit us
+  local stun = me({ hp = 90 })
+  stun.stunned = true
+  local itf = f:update(snap(0.4, stun, { foe(1, 0, -4, { pos = v(0, 8, -4), vel = v(0, 30, 0), look = { x = 0, z = 1 } }) }), 0.05)
+  check("stunned in their combo and they jump: it takes the opening", itf.state == "BREAK" and (itf.skill ~= nil or itf.dash ~= nil), itf.state .. " " .. tostring(itf.reason))
+  local stun2 = me({ hp = 90 })
+  stun2.stunned = true
+  local f2 = quick({ kit = "HeroHunter" })
+  f2:update(snap(0, me(), { foe(1, 0, -4, swing(0)) }), 0.05)
+  f2:update(snap(0.05, me({ hp = 95 }), { foe(1, 0, -4, swing(0)) }), 0.05)
+  local itf2 = f2:update(snap(0.3, stun2, { foe(1, 0, -4, swing(0.25)) }), 0.05)
+  check("stunned with their string still coming and no opening: no wasted press", itf2.state == "RECOVER" and itf2.skill == nil and itf2.dash == nil, itf2.state)
+  -- a tree between us and them: walked round, not into
+  local h = quick({ autoDash = false, useSkills = false })
+  local s0 = snap(0, me(), { foe(1, 0, -30, { look = { x = 0, z = 1 } }) })
+  s0.obstacles = { { x = 0, z = -3 } }
+  local ith = h:update(s0, 0.05)
+  check("an obstacle straight ahead: it steers round it", math.abs(ith.move.x) > 0.5 and (h.stats.obstacleSteers or 0) >= 1, ith.move.x)
+  local ts = h:thinkingSpace()
+  check("the thinking space holds what stands around", ts.obstacles ~= nil and #ts.obstacles == 1)
+  -- their ping reaches the brain and the label
+  local p = quick()
+  local itp = p:update(snap(0, me(), { foe(1, 0, -6, { ping = 0.18, kit = "HeroHunter" }) }), 0.05)
+  check("their ping is shown", itp.debug.theirPing == 180, itp.debug.theirPing)
 end
 
 print(string.format("brain spec: %d passed, %d failed", passed, failed))

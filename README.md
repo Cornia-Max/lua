@@ -103,6 +103,21 @@ Version 3.5 came out of two things: a code review of the whole script, which con
 
 **Leaping moves (3.5.2).** Someone in the air and coming at it is doing a leaping move: a slam, a dive or a jumping grab, such as Brutal Demon's Grand Slam, Monster Form's Doom Dive, Martial Artist's Whirlwind Drop and Head First, or Destructive Cyborg's Jet Dive. Faster than any run, it is read as one whoever they play; slower, when their character has such a move ready. It side-dashes out from under it. With no side dash it guards, unless that character's leap is one a guard does not stop: then it back-dashes or gets out on foot.
 
+**Dodge, not guard (3.5.3).** It guards only what is actually thrown at it, and only when no dash is ready. The guard while its own string cools down and the guarded walk-in of 3.5.1 are off by default, because it stood behind its guard far too much. A forward dash seen from any distance, and a swing that would land before its own, are side-dashed.
+
+**Blasts from any side (3.5.3).** TSB moves many blasts by script, with no physics speed, and those were never seen as flying things. Their speed is now worked out from how far they moved between two looks. Something that appears right in front of a player who faces it from range is taken for their shot at once. It dashes out of the path: sideways, or forward or back when the path crosses its own.
+
+**The counter (3.5.3).**
+- It is thrown only when the stance can be up before their hit lands (their punch's startup against its ping and press delay).
+- While guarding a string, it is thrown just before their next punch is due.
+- A player who punished its counter is not countered again for 30 seconds.
+
+**Out of a combo (3.5.3).** Stunned in their string, it takes the opening when they leave the ground (a jump for a slam or an uppercut) or pause: the counter if it is ready, else a side dash.
+
+**Their ping (3.5.3).** The game shows every player's ping. A move that arrives sooner than they can see and answer it counts as likely to land. The ping is on the label and in the thinking view.
+
+**What stands around (3.5.3).** Sixteen rays, twice a second, find trees, walls and rocks. It walks round one that is in its way. The thinking view draws them in grey, the effects on the ground in purple, and for each player what they are doing, who they play and how high they are.
+
 **It reads their character.** An animation it cannot name is read as one of that character's moves when all of this holds: the character is known, they are free, they are looking at it, and they stand inside the reach of a move of theirs that is not cooling down. It picks the most dangerous move that fits and answers it as that move: a guard, or a dash when a guard does not stop it.
 
 **Knocked down.**
@@ -504,22 +519,22 @@ This runs:
   - a phone where WindUI can't be downloaded and the game's own controls fight the AI's movement
   - a start-up that breaks halfway, to check the error box and the clean-up
 - nine real-game fight scenarios in the Roblox mock (see below)
-- thirteen runtime cases, one per fault the 3.5 code review found in the Roblox half (each starts from a freshly loaded script, and each fails on the build that had the fault)
+- fourteen runtime cases, one per fault the 3.5 code review found in the Roblox half (each starts from a freshly loaded script, and each fails on the build that had the fault)
 - the headless gauntlet
 
 Latest results, at 90 ms simulated ping:
 
 | Check | Result |
 |---|---|
-| Brain spec (Luau) | 635 passed, 0 failed |
+| Brain spec (Luau) | 650 passed, 0 failed |
 | Roblox run: normal start on PC | 163 passed, 0 failed |
 | Roblox run: phone, no WindUI, controls fighting back | 49 passed, 0 failed |
 | Roblox run: start-up breaks halfway | 13 passed, 0 failed |
 | Real-game fight scenarios (9) | 63 passed, 0 failed |
-| Runtime cases (13) | 149 passed, 0 failed |
+| Runtime cases (14) | 154 passed, 0 failed |
 | Normal gauntlet, 12 seeds (the test requires 10 wins) | 11 of 12 won (12 of 12 on 3.4; the seed it loses changes with any small tweak) |
 | Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 10 of 12 won (9 of 12 on 3.4) |
-| Arena on 3.5.1 and 3.5.2 | not run in full (the two gauntlet lines above were measured on 3.5.0; a Normal run on 3.5.1 gave 10 of 12) |
+| Arena on 3.5.1 to 3.5.3 | not run in full (the two gauntlet lines above were measured on 3.5.0; a Normal run on 3.5.1 gave 10 of 12) |
 | Brutal gauntlet (two bots attack at once, tougher bots) | 0 of 12 won when last measured (version 2.5); not run since |
 | Brain cost | about 0.45 ms per update in Fengari |
 | Prediction A/B at 150 ms ping, 16 seeds | Bullets hit 78% with prediction on vs 76% off; skills 50.5% vs 47.6% (measured on version 2.2) |
