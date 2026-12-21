@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   UNDYING HERO AI  ::  an AI that plays The Strongest Battlegrounds
-  Version 3.5.0-exp   (single-file build)
+  Version 3.5.1-exp   (single-file build)
 ================================================================================
 
   WHAT THIS IS
@@ -63,6 +63,14 @@
     * DODGE FIRST. The first swing of their string is side-dashed (to the
       side with room, away from a wall) and punished; with no side dash
       ready it guards.
+    * THEIR FORWARD DASH (3.5.1). It is read from 26 studs out, at any speed
+      over 30 studs a second straight at it (a run is 16 to 25), and
+      side-dashed, or guarded when no side dash is ready. A dash started
+      from close can't be reacted to in time, so it also remembers who
+      dashes in (saved with the training): against such a player, with
+      their dash up and its own on cooldown, it walks in behind its guard.
+      A guard stops a forward dash and leaves them stuck in front of it.
+      Its own dash in arcs from the side when thrown from 11 studs or more.
     * IT READS THEIR CHARACTER. An animation it can't name, from a character
       it knows, standing free, looking at it and inside the reach of one of
       that character's moves that isn't cooling down, is read as that move
@@ -383,6 +391,12 @@
     it, the copy was cut off and nothing will run.
     Or use the one-line loader from the README.
 
+  THE MENU'S X (3.5.1)
+    In WindUI the X on the window's top bar destroys the window for good,
+    with every menu control ("You will not be able to open it again"). Here
+    the X only hides the window, like the "-" beside it. The MENU button on
+    the panel, RightShift, or WindUI's own open button brings it back.
+
   WHAT YOU SEE WHEN IT STARTS
     * A small box at the top says what it is doing ("starting...", "downloading
       the WindUI menu", ...) and disappears when it is ready.
@@ -464,7 +478,7 @@ local Brain = (function()
 --@@BRAIN_BEGIN
 local Brain = {}
 Brain.__index = Brain
-Brain.VERSION = "3.5.0-exp"
+Brain.VERSION = "3.5.1-exp"
 
 local sqrt, abs, floor, exp, log = math.sqrt, math.abs, math.floor, math.exp, math.log
 local cos, sin = math.cos, math.sin
@@ -1777,7 +1791,8 @@ Brain.DEFAULTS = {
   expRushRead = true,      -- someone dashing straight at us is about to hit: counter / guard early
   counterReads = true,     -- throw the counter on a confident rhythm read, not only on a seen swing
   respectDist = 24,        -- how far to stay from an awakened enemy
-  rushRange = 20,          -- a forward dash covers about this much ground: read it from here
+  rushRange = 26,          -- a forward dash covers about 20 studs and is seen a moment late: read it from here
+  guardWalk = true,        -- someone who has dashed in at us before, with their dash up: walk in behind the guard
   useDownslam = false,     -- jump-timed strings (3 M1s, jump, M1). Off: the timing doesn't hold up in the live game
   juke = false,            -- side dash in and out of their forward-dash range in neutral (1v1 only)
   curveDash = true,        -- forward dashes arc in from the side instead of a straight line
@@ -2020,6 +2035,7 @@ function Brain:_spend(key, cd) self.ready[key] = self.now + cd end
 --   landed   hits they landed on anyone      tookHits  hits they took from anyone
 --   myHit    our punches that hurt them      myBlocked our punches they guarded
 --   myMiss   our punches they got out of     whiffs    swings of theirs that hit air
+--   rushes   times they came at us with a forward dash
 --   beatMe   times they killed us            iBeat     times we killed them
 --   caution  0..1, up when they beat us, down when we beat them
 --------------------------------------------------------------------------------
@@ -2028,11 +2044,12 @@ function Brain:_profile(name)
   local p = self.profiles[name]
   if not p then
     p = { seen = 0, swings = 0, blocks = 0, counters = 0, dashes = 0, landed = 0, tookHits = 0,
-          myHit = 0, myBlocked = 0, myMiss = 0, whiffs = 0, beatMe = 0, iBeat = 0, caution = 0 }
+          myHit = 0, myBlocked = 0, myMiss = 0, whiffs = 0, rushes = 0, beatMe = 0, iBeat = 0, caution = 0 }
     self.profiles[name] = p
   end
   if p.myMiss == nil then p.myMiss = 0 end
   if p.whiffs == nil then p.whiffs = 0 end
+  if p.rushes == nil then p.rushes = 0 end
   return p
 end
 
@@ -3359,8 +3376,20 @@ function Brain:_threat(foes, projectiles, me, now)
       -- from that far out (seen as a dash, or as a speed no run reaches).
       local closing = -(o._m.vx * o._ux + o._m.vz * o._uz)
       local dashing = o.action == "dash"
+      -- (a run is 16 to 25 studs a second, a dash about 60: anything over 30
+      -- straight at us is a dash, and one the game marks as a dash only has
+      -- to be coming our way)
       local rush = (o._d < 9 and o._facing > 0.6 and closing > 24)
-        or (o._d < (cfg.rushRange or 20) and o._facing > 0.5 and (closing > 34 or (dashing and closing > 10)))
+        or (o._d < (cfg.rushRange or 26) and o._facing > 0.5 and (closing > 30 or (dashing and closing > 6)))
+      if rush then
+        -- this player dashes in: remembered (and saved), so the next one is expected
+        local mm = o._m
+        if now - (mm.rushT or -100) > 1.5 then
+          mm.rushN = (mm.rushN or 0) + 1
+          if mm.prof then mm.prof.rushes = (mm.prof.rushes or 0) + 1 end
+        end
+        mm.rushT = now
+      end
       if rush and self:_noticed("r" .. tostring(o.id), now) then
         local score = 4 - o._d * 0.2
         if score > bestScore then
@@ -4990,6 +5019,9 @@ function Brain:_approach(it, me, tgt, free, now, lat, moves, tactic)
     local px, pz = self:_predict(tgt, tgt._m, lat + 0.15)
     it.lookAt = { x = px, y = tgt.pos.y, z = pz }
     self:_dash(it, "front", "front", cfg.frontDashCooldown)
+    -- from further out it arcs in from the side: off the line of their own
+    -- forward dash, and round the front of a guard
+    if cfg.curveDash and d >= 11 then it.dashCurve = self.strafeSign end
     self.dashIn = { id = tgt.id, t = now }
     self.stats.dashIns = (self.stats.dashIns or 0) + 1
     -- the dash's own hit gets a verdict like any punch
@@ -5001,6 +5033,30 @@ function Brain:_approach(it, me, tgt, free, now, lat, moves, tactic)
   if wary and d < 14 then
     it._desired = 9
     self:_setState(it, "CAUTION", "low health: out of their reach until they slip")
+    return
+  end
+  -- THEIR DASH. Our own dash isn't there to go first with, they are free,
+  -- looking at us, inside their dash's reach with it ready, and this player
+  -- has come at us with a forward dash before: walk in behind the guard. A
+  -- guard stops a forward dash, and they are stuck in its end lag in front
+  -- of us. (Seen too late, a dash from this close can't be reacted to.)
+  local tm = tgt._m
+  local dasher = (tm.rushN or 0) >= 1 or (tm.prof ~= nil and (tm.prof.rushes or 0) >= 2)
+  if cfg.guardWalk and cfg.autoBlock and dasher and (free or self.blocking) and not tgt.ragdolled and not tgt.stunned
+     and not tgt.recovering and d > self.kit.m1Range + 1.5 and d <= (cfg.rushRange or 26) - 4 and (tgt._facing or 0) > 0.5
+     and self:_up(tm, "dash") then
+    it.block = true
+    it.blockMove = true          -- (the navigator keeps walking: guarding doesn't mean standing)
+    it.lookAt = { x = tgt.pos.x, y = tgt.pos.y, z = tgt.pos.z }
+    it.face = true
+    if not self.blocking then
+      self.blocking = true
+      self.blockStart = now
+      self.stats.block = self.stats.block + 1
+      self.stats.guardWalks = (self.stats.guardWalks or 0) + 1
+    end
+    self.blockUntil = now + 0.15
+    self:_setState(it, "APPROACH", "walking in behind the guard: they dash in, and theirs is up")
     return
   end
   if free and cfg.useSkills then
@@ -6246,7 +6302,7 @@ function Brain:_finish(it, me, foes, tgt, snap, now)
   else
     self.idleSince = nil
   end
-  if it._navTarget and not it.block and not it.dash then
+  if it._navTarget and (not it.block or it.blockMove) and not it.dash then
     self:_navigate(it, me, it._navTarget, foes, it._desired or 4, snap.projectiles, now)
   elseif it._flee then
     local x, z = unit(me.pos.x - it._flee.pos.x, me.pos.z - it._flee.pos.z)
@@ -9613,6 +9669,7 @@ local function main()
     pcall(function() RunService:UnbindFromRenderStep("UndyingHeroAI_Move") end)
     if State.highlight then pcall(function() State.highlight:Destroy() end) end
     if State.overlay then pcall(function() State.overlay:Destroy() end) end
+    State.unloading = true
     if Window then pcall(function() Window:Destroy() end) end
     if Panel then Panel.destroy() end
   end
@@ -9748,6 +9805,7 @@ local function main()
         Theme = "Dark",
         Transparent = true,
         SideBarWidth = IS_TOUCH and 150 or 190,
+        IgnoreAlerts = true,     -- (no "you will not be able to open it again" dialog: its X only hides, see below)
       })
     end)
     if not okWin or win == nil then
@@ -9755,6 +9813,26 @@ local function main()
       return
     end
     Window = win
+    -- THE WINDOW'S OWN X. In WindUI the X on the top bar destroys the window,
+    -- and with it WindUI's notifications, dropdowns and every menu control,
+    -- for good ("You will not be able to open it again"). Here it only hides
+    -- the window, like the "-" next to it: the MENU button, RightShift or
+    -- WindUI's own open button brings it back. (The script's own unload
+    -- still destroys it, through the kept original.)
+    pcall(function()
+      local realDestroy = Window.Destroy
+      if type(realDestroy) == "function" then
+        State.windowDestroy = realDestroy
+        Window.Destroy = function(self, ...)
+          if State.unloading then return realDestroy(self, ...) end
+          pcall(function()
+            if self.Closed ~= true then self:Close() end
+          end)
+          notify("Undying Hero AI", "Menu hidden, not closed. The MENU button brings it back.")
+          return { Destroy = function() end }
+        end
+      end
+    end)
     noteMenuGuis()
     task.delay(1, noteMenuGuis)     -- some of it is created a moment later
     pcall(function() Window:SetToggleKey(Enum.KeyCode.RightShift) end)
@@ -9883,7 +9961,8 @@ local function main()
     brainToggle(Combat, "Auto Counter", "Use your character's counter move when a melee attack is coming", "autoCounter")
     brainToggle(Combat, "Auto Dash / Evade", "Side dash out of projectiles, grabs and incoming forward dashes; armored back dash out of ultimates", "autoDash")
     brainToggle(Combat, "Auto Evasive", "Ragdoll cancel (side + Q) when knocked down near an enemy or inside an effect", "autoEvasive")
-    brainToggle(Combat, "Read forward dashes", "Someone dashing at you from up to 20 studs: side dash out of the line, or block it", "expRushRead")
+    brainToggle(Combat, "Read forward dashes", "Someone dashing at you from up to 26 studs: side dash out of the line, or guard it", "expRushRead")
+    brainToggle(Combat, "Guard on the way in against dashers", "A player who has dashed in at you before, with their dash up and yours on cooldown: walk in behind the guard (a guard stops a forward dash)", "guardWalk")
     brainToggle(Combat, "Stay out of effects", "Walk around tornadoes, coffins and other lingering effects; dash out when one holds you", "avoidHazards")
     brainToggle(Combat, "Don't get sandwiched", "Two on one: back out until both enemies are in front before attacking (people only standing near don't count)", "flankGuard")
     brainToggle(Combat, "No dash into a guard or counter", "A forward dash is stopped by a guard and caught by a counter: no dash in at a raised guard or a counter stance it can see", "safeDashIn")
@@ -10290,7 +10369,29 @@ local function main()
       setTargetMode(TARGET_MODES[i % #TARGET_MODES + 1])
       UI.quiet(UI.targetMode, "Select", Settings.TargetMode)
     end)
-    on("Menu", function() if Window then Window:Toggle() end end)
+    on("Menu", function()
+      if not Window then return end
+      local dead = false
+      pcall(function() dead = Window.Destroyed == true end)
+      if not dead then
+        Window:Toggle()
+        return
+      end
+      -- WindUI destroyed its window after all (another build of it, or its
+      -- own code path): the panel becomes the whole menu, as when WindUI
+      -- can't be downloaded
+      Window = nil
+      pcall(function() StarterGui:SetCore("SendNotification", { Title = "Undying Hero AI",
+        Text = "The WindUI menu is gone. This panel now has every control; run the script again for the full menu.", Duration = 6 }) end)
+      task.defer(function()
+        pcall(function() P.destroy() end)
+        local okP, np = pcall(buildPanel, true)
+        if okP and type(np) == "table" then
+          Panel = np
+          pcall(function() Panel.setVisible(true); Panel.refresh() end)
+        end
+      end)
+    end)
     on("CamLock", function()
       local i = 1
       for k, m in ipairs(CAMERA_MODES) do if m == Settings.CameraMode then i = k end end
@@ -10369,7 +10470,9 @@ local function main()
     end
     if Window and State.uiMade < 5 then
       State.windUIError = "only " .. State.uiMade .. " menu items worked"
+      State.unloading = true
       pcall(function() Window:Destroy() end)
+      State.unloading = false
       Window = nil
     end
   else

@@ -2173,5 +2173,58 @@ do
   check("Undying Hero doesn't shoot Blast Breaker from range, even at a counter stance", shot == false)
 end
 
+-- 62. their forward dash (3.5.1): read sooner, remembered, and walked into behind the guard
+do
+  -- a dash straight at us from 22 studs: read as one, and side-dashed
+  local b = quick()
+  b:update(snap(0, me(), { foe(1, 0, -24, { look = { x = 0, z = 1 } }) }), 0.05)
+  b.ready.front = 99          -- (our own dash isn't there to go first with)
+  local it = b:update(snap(0.05, me(), { foe(1, 0, -22, { vel = v(0, 0, 60), action = "dash", actionT = 0, actionSure = true,
+    look = { x = 0, z = 1 } }) }), 0.05)
+  check("a forward dash from 22 studs is seen coming", it.threat == "rush", tostring(it.threat) .. " " .. tostring(it.state))
+  check("and stepped out of with a side dash", it.dash == "left" or it.dash == "right", it.dash)
+  check("that player is remembered as someone who dashes in", (b.mem[1].rushN or 0) == 1 and b.profiles["Bot1"].rushes == 1)
+  -- 32 studs a second with no dash marker is still a dash (a run is 16 to 25)
+  local b2 = quick()
+  b2.ready.front = 99
+  b2:update(snap(0, me(), { foe(1, 0, -16, { look = { x = 0, z = 1 } }) }), 0.05)
+  local it2 = b2:update(snap(0.05, me(), { foe(1, 0, -15, { vel = v(0, 0, 32), look = { x = 0, z = 1 } }) }), 0.05)
+  check("32 studs a second straight at us is read as a dash", it2.threat == "rush", it2.threat)
+  -- no side dash left: the guard
+  local b3 = quick({ autoCounter = false })
+  b3.ready.side, b3.ready.front = 99, 99
+  b3:update(snap(0, me(), { foe(1, 0, -16, { look = { x = 0, z = 1 } }) }), 0.05)
+  local it3 = b3:update(snap(0.05, me(), { foe(1, 0, -14, { vel = v(0, 0, 60), action = "dash", actionT = 0, actionSure = true,
+    look = { x = 0, z = 1 } }) }), 0.05)
+  check("no side dash ready: the guard goes up against the dash", it3.block == true, it3.state)
+  -- next time, with their dash up and ours down: walk in behind the guard
+  local b4 = quick()
+  b4.ready.front = 99
+  -- (16 studs: outside the distances Point Blank is thrown from on the way in)
+  b4:update(snap(0, me(), { foe(1, 0, -16, { look = { x = 0, z = 1 } }) }), 0.05)
+  b4.mem[1].rushN = 1
+  local it4 = b4:update(snap(0.05, me(), { foe(1, 0, -16, { look = { x = 0, z = 1 } }) }), 0.05)
+  check("a known dasher, their dash up, ours down: guard up on the way in", it4.block == true and it4.blockMove == true, it4.state .. " " .. tostring(it4.reason))
+  check("and it keeps walking at them", it4.move.z < -0.5, it4.move.z)
+  -- someone who has never dashed in is walked up to normally
+  local b5 = quick()
+  b5.ready.front = 99
+  b5:update(snap(0, me(), { foe(1, 0, -16, { look = { x = 0, z = 1 } }) }), 0.05)
+  local it5 = b5:update(snap(0.05, me(), { foe(1, 0, -16, { look = { x = 0, z = 1 } }) }), 0.05)
+  check("someone who hasn't dashed in: no guard on the way in", it5.block ~= true, it5.state)
+  -- in punching range the guard comes down
+  local b6 = quick()
+  b6:update(snap(0, me(), { foe(1, 0, -4, { look = { x = 0, z = 1 } }) }), 0.05)
+  b6.mem[1].rushN = 1
+  b6.ready.front = 99
+  b6.lockUntil = 0
+  local it6 = b6:update(snap(0.4, me(), { foe(1, 0, -4, { look = { x = 0, z = 1 } }) }), 0.05)
+  check("in reach it punches, it doesn't stand behind the guard", it6.block ~= true, it6.state)
+  -- our own dash in arcs from further out
+  local b7 = quick()
+  local it7 = b7:update(snap(0, me(), { foe(1, 0, -14, { look = { x = 0, z = 1 } }) }), 0.05)
+  check("its own dash in from 14 studs is curved", it7.dash == "front" and it7.dashCurve ~= nil, tostring(it7.dash) .. " " .. tostring(it7.dashCurve))
+end
+
 print(string.format("brain spec: %d passed, %d failed", passed, failed))
 if failed > 0 then error("brain spec failed") end

@@ -13,6 +13,7 @@
 --   menu      punches held back by the open menu are not counted as thrown
 --   training  "Forget all training" forgets the network too; a failed save waits before it is tried again
 --   sees      their character by the game's name for it; awakened only by the game's flag; the wall beside us
+--   close     the X on the WindUI window hides the menu instead of removing it for good
 
 local passed, failed = 0, 0
 local CASE = MockCase or "lock"
@@ -772,6 +773,24 @@ elseif CASE == "sees" then
   check("the wall beside it reaches the brain", snap.self.wallDir ~= nil and snap.self.wallDir.x > 0.9 and math.abs(snap.self.wallDist - 2) < 0.5,
     snap.self.wallDist)
   workspace.Raycast = realRay
+elseif CASE == "close" then
+  ----------------------------------------------------------------------------
+  -- the X on the WindUI window hides the menu; it doesn't remove it
+  local W = api.Window
+  check("the menu window is there", W ~= nil and W.Destroyed == false)
+  check("the window was told not to ask about closing for good", W.Config.IgnoreAlerts == true)
+  W:PressTopbarClose()
+  check("pressing its X does not destroy the menu", W.Destroyed == false)
+  check("it is hidden", W.Closed == true)
+  W:Toggle()
+  check("and comes back", W.Closed ~= true and W.Destroyed == false)
+  W:PressTopbarClose()
+  W:PressTopbarClose()
+  check("pressed again and again: still not destroyed", W.Destroyed == false and W.Closed == true)
+  check("the button panel is still on screen", api.Panel ~= nil and api.Panel.visible == true)
+  -- the script's own unload does remove it
+  api.Destroy()
+  check("unloading the script does destroy the window", W.Destroyed == true)
 else
   error("unknown MockCase " .. tostring(CASE))
 end

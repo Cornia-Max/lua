@@ -425,7 +425,12 @@ function MockWindUI:CreateWindow(cfg)
   function w:EditOpenButton() end
   function w:SelectTab() end
   function w:Toggle() self.Closed = not self.Closed end
+  function w:Close() self.Closed = true; return self end
+  function w:Open() if not self.Destroyed then self.Closed = false end end
   function w:Destroy() self.Destroyed = true end
+  -- the X on WindUI's top bar: it calls the window's Destroy (looked up when
+  -- pressed), which in the real library removes the whole menu for good
+  function w:PressTopbarClose() self:Destroy() end
   MockWindUI.window = w
   return w
 end

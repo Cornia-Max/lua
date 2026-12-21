@@ -37,6 +37,10 @@ To skip WindUI completely and use only the button panel, run `getgenv().UndyingH
 - **Knows every character.** It reads your character from the move tools in your backpack, and switches its move list when you change character or awaken. To force a character, use **Main → Character** or the panel's **CHAR** button (it cycles through all 13, then back to Auto).
 - **Knows the enemy's character too.** It reads the game's own name for their character, so it knows who has a counter (and which counters bounce projectiles back), what each of their moves reaches, and when they awaken. It keeps away from an awakened enemy.
 
+## The menu's X
+
+In WindUI the X on the window's top bar destroys the window for good, with every menu control. From 3.5.1 the X only hides the window, like the `-` beside it. The **OPEN / CLOSE MENU** button on the panel, `RightShift`, or WindUI's own open button brings it back.
+
 ## Taking control back
 
 Press any of `W`, `A`, `S`, `D` or `Space` and the AI lets go straight away: you move, and it stops pressing keys. Press `P`, or tap the **AI** button, to hand it back. On a phone, tap **AI** to switch it off and on.
@@ -94,6 +98,8 @@ Version 3.5 came out of two things: a code review of the whole script, which con
 **No bait.** It no longer backs off a player because their character has a counter. A counter stance it actually sees (the game's marker, or the animation by its id) is not punched into.
 
 **Dodge first.** The first swing of their string is side-dashed, to the side with room and away from a wall, and then punished. With no side dash ready it guards.
+
+**Their forward dash (3.5.1).** It reads a dash from 26 studs out, at any speed over 30 studs a second straight at it (a run is 16 to 25), and side-dashes it, or guards when no side dash is ready. A dash started from close cannot be reacted to in time, so it also remembers who dashes in, and saves that. Against such a player, with their dash up and its own on cooldown, it walks in behind its guard: a guard stops a forward dash and leaves them stuck in front of it. Its own dash in arcs from the side when thrown from 11 studs or more.
 
 **It reads their character.** An animation it cannot name is read as one of that character's moves when all of this holds: the character is known, they are free, they are looking at it, and they stand inside the reach of a move of theirs that is not cooling down. It picks the most dangerous move that fits and answers it as that move: a guard, or a dash when a guard does not stop it.
 
@@ -496,21 +502,22 @@ This runs:
   - a phone where WindUI can't be downloaded and the game's own controls fight the AI's movement
   - a start-up that breaks halfway, to check the error box and the clean-up
 - nine real-game fight scenarios in the Roblox mock (see below)
-- twelve runtime cases, one per fault the 3.5 code review found in the Roblox half (each starts from a freshly loaded script, and each fails on the build that had the fault)
+- thirteen runtime cases, one per fault the 3.5 code review found in the Roblox half (each starts from a freshly loaded script, and each fails on the build that had the fault)
 - the headless gauntlet
 
 Latest results, at 90 ms simulated ping:
 
 | Check | Result |
 |---|---|
-| Brain spec (Luau) | 618 passed, 0 failed |
+| Brain spec (Luau) | 628 passed, 0 failed |
 | Roblox run: normal start on PC | 163 passed, 0 failed |
 | Roblox run: phone, no WindUI, controls fighting back | 49 passed, 0 failed |
 | Roblox run: start-up breaks halfway | 13 passed, 0 failed |
 | Real-game fight scenarios (9) | 63 passed, 0 failed |
-| Runtime cases (12) | 141 passed, 0 failed |
+| Runtime cases (13) | 149 passed, 0 failed |
 | Normal gauntlet, 12 seeds (the test requires 10 wins) | 11 of 12 won (12 of 12 on 3.4; the seed it loses changes with any small tweak) |
 | Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 10 of 12 won (9 of 12 on 3.4) |
+| Arena on 3.5.1 | not run (the two gauntlet lines above were measured on 3.5.0) |
 | Brutal gauntlet (two bots attack at once, tougher bots) | 0 of 12 won when last measured (version 2.5); not run since |
 | Brain cost | about 0.45 ms per update in Fengari |
 | Prediction A/B at 150 ms ping, 16 seeds | Bullets hit 78% with prediction on vs 76% off; skills 50.5% vs 47.6% (measured on version 2.2) |
