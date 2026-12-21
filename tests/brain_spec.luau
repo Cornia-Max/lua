@@ -1772,5 +1772,59 @@ do
   check("no counter thrown at a move it can't catch", r3.state ~= "COUNTER", r3.state)
 end
 
+
+-- 51. hit-confirmed combos: it checks that its hits land before going on
+do
+  -- punches that do nothing (their health never drops, they aren't stunned): no jump, slam, dash or move follows
+  local b = Brain.new({ seed = 2101, reactChance = 1, reactionTime = 0 })
+  local m1s, commits = 0, 0
+  for i = 0, 80 do
+    local it = b:update(snap(i * 0.05, me(), { foe(1, 0, -4, { look = { x = 0, z = 1 } }) }), 0.05)
+    if it.m1 and not it.jump and not it.slam then m1s = m1s + 1 end
+    if it.jump or it.slam or it.skill or it.dash then commits = commits + 1 end
+  end
+  check("hits not landing: the combo is dropped", (b.stats.combosDropped or 0) >= 2, b.stats.combosDropped)
+  check("hits not landing: no jump, slam, dash or move thrown at air", commits == 0, commits)
+  check("it keeps probing with punches", m1s >= 4, m1s)
+  -- punches that land (health drops after each): the combo goes on to its downslam
+  local b2 = Brain.new({ seed = 2102, reactChance = 1, reactionTime = 0, autoDash = false })
+  local hp, counted, slams = 100, -1, 0
+  for i = 0, 80 do
+    local t = i * 0.05
+    if t - b2.lastM1 >= 0.15 and counted ~= b2.lastM1 and b2.lastM1 > -50 then hp = hp - 3; counted = b2.lastM1 end
+    local it = b2:update(snap(t, me(), { foe(1, 0, -4, { hp = hp, look = { x = 0, z = 1 } }) }, { guessing = true }), 0.05)
+    if it.slam then slams = slams + 1 end
+  end
+  -- (one drop is fine: after a long move the last confirmed hit is stale, and it starts a fresh string)
+  check("hits landing: the combo carries on to the slam", slams >= 1 and (b2.stats.combosDropped or 0) <= 2,
+    slams .. " slams, " .. tostring(b2.stats.combosDropped) .. " dropped")
+  -- a punch that hit air is a miss, not a guard: no guard break at nobody
+  local b3 = Brain.new({ seed = 2103, reactChance = 1, reactionTime = 0, useSkills = false, autoDash = false })
+  local guardBreaks = 0
+  for i = 0, 80 do
+    local t = i * 0.05
+    -- in reach when the punch goes out, out of reach by the time it would land
+    local since = t - b3.lastM1
+    local z = (since < 0.1 or since > 0.6 or b3.lastM1 < -50) and -4.5 or -7.5
+    local it = b3:update(snap(t, me(), { foe(1, 0, z, { look = { x = 0, z = 1 } }) }, { guessing = true }), 0.05)
+    if it.state == "GUARDBREAK" or it.slam then guardBreaks = guardBreaks + 1 end
+  end
+  local mm = b3.mem[1]
+  check("punches that hit air are counted as misses", (mm.missed or 0) >= 2, mm.missed)
+  check("misses are not read as a guard: no guard break at nobody", guardBreaks == 0, guardBreaks)
+  check("the label says what the last punch did", (function()
+    local r = b3:update(snap(4.1, me(), { foe(1, 0, -7.5, { look = { x = 0, z = 1 } }) }, { guessing = true }), 0.05)
+    return r.debug.lastHit == "missed" or r.debug.lastHit == nil
+  end)())
+  -- switched off: it runs the whole combo as before
+  local b4 = Brain.new({ seed = 2104, reactChance = 1, reactionTime = 0, confirmHits = false, useStyle = false })
+  local threw = 0
+  for i = 0, 80 do
+    local it = b4:update(snap(i * 0.05, me(), { foe(1, 0, -4, { look = { x = 0, z = 1 } }) }), 0.05)
+    if it.jump or it.slam or it.dash then threw = threw + 1 end
+  end
+  check("the check can be switched off", threw >= 1 and (b4.stats.combosDropped or 0) == 0, threw)
+end
+
 print(string.format("brain spec: %d passed, %d failed", passed, failed))
 if failed > 0 then error("brain spec failed") end

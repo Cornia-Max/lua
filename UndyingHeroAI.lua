@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   UNDYING HERO AI  ::  an AI that plays The Strongest Battlegrounds
-  Version 3.3.0-exp   (single-file build)
+  Version 3.4.0-exp   (single-file build)
 ================================================================================
 
   WHAT THIS IS
@@ -45,6 +45,20 @@
     Combat tab -> "Character styles" switches this off (generic combos).
     Wall combos: when the game offers one (someone knocked into a wall) it
     takes it at once.
+
+  HIT-CONFIRMED COMBOS (new in 3.4)
+    Up to 3.3 a combo, once started, ran to its end whether or not anything
+    was landing: punches, jump, slam, dash and move, all thrown at air. Now
+    it checks. The first two punches are thrown regardless; from the third
+    step on, and before every jump, slam, uppercut, dash or move, one of
+    its hits has to have landed a moment ago (their health dropped, or the
+    game shows them stunned or down). If not, the combo is dropped and it
+    reads the fight again.
+    It also tells a miss from a guard: a punch that hit air (they were out
+    of reach by then, or down) no longer counts towards "they are
+    blocking", which used to send it jumping for a guard break at nobody.
+    The label shows what the last punch did: landed, missed, or no damage.
+    Combat tab -> Check hits before continuing a combo.
 
   SPEED ON A PHONE, AND WHAT BEATS ITS TECHNIQUES (new in 3.3)
     * Speed governor: it measures the game's frame rate and how long the
@@ -401,7 +415,7 @@ local Brain = (function()
 --@@BRAIN_BEGIN
 local Brain = {}
 Brain.__index = Brain
-Brain.VERSION = "3.3.0-exp"
+Brain.VERSION = "3.4.0-exp"
 
 local sqrt, abs, floor, exp, log = math.sqrt, math.abs, math.floor, math.exp, math.log
 local cos, sin = math.cos, math.sin
@@ -1286,6 +1300,7 @@ Brain.DEFAULTS = {
   respectArmor = true,     -- a move with armor or i-frames (known by id or name): don't punch into it
   safeDashIn = true,       -- no forward-dash opener into a guard, a counter stance or a ready counter
   safeFourth = true,       -- don't throw the 4th punch at someone slipping out of reach (a missed 4th stuns us)
+  confirmHits = true,      -- a combo only continues while its hits are landing (health dropped, or stunned / down)
   standoff = false,        -- true: the old per-tactic waiting distances (circles out of reach)
   directClose = true,      -- inside 12 studs walk straight at them: no strafing, no circling
   readDownslam = true,     -- they jump at our guard mid-string: counter or dodge the downslam
@@ -2117,9 +2132,17 @@ function Brain:_judgeHit(o, m, now, lat, closing)
   elseif now - h.t > lat + h.wind + 0.3 or (closing and now - h.t > lat + h.wind + 0.1) then
     h.judged = true
     if not h.skill and h.d <= self.kit.m1Range then
-      m.noDmg = (m.noDmg or 0) + 1
-      m.noDmgT = now
-      if m.prof then m.prof.myBlocked = m.prof.myBlocked + 1 end
+      if (o._d or 0) > self.kit.m1Range + 0.6 or o.ragdolled then
+        -- they weren't there any more (or were down): it hit air. A miss
+        -- says nothing about a guard.
+        m.missed = (m.missed or 0) + 1
+        m.missT = now
+        self.stats.misses = (self.stats.misses or 0) + 1
+      else
+        m.noDmg = (m.noDmg or 0) + 1
+        m.noDmgT = now
+        if m.prof then m.prof.myBlocked = m.prof.myBlocked + 1 end
+      end
     end
   elseif closing then
     h.judged = true     -- replaced before it could be judged: not counted either way
@@ -3078,6 +3101,27 @@ function Brain:_runRoute(it, me, tgt, moves, free, now, lat)
   if not free then return "busy" end
   local st = r.steps[r.i]
   local kind = st[1]
+  -- HIT CONFIRMATION. A combo only goes on while it is actually landing.
+  -- Landing = their health dropped from our hit a moment ago, or the host
+  -- says they are stunned / down / in end lag. The first two punches are
+  -- thrown regardless (that is how a string starts); from the third step
+  -- on, and before every jump, slam, uppercut, dash or move, a hit has to
+  -- have landed, or the combo is dropped and the fight is read afresh.
+  -- (A guard break is thrown into a guard on purpose and is exempt.)
+  if cfg.confirmHits and not r.intoBlock and r.name ~= "breaker" then
+    local m = tgt._m
+    local hitT = m and m.hitByMeT or -100
+    local landing = tgt.stunned or tgt.ragdolled or tgt.recovering or now - hitT < 0.9
+    local pending = self.hitTry ~= nil and not self.hitTry.judged and now - self.hitTry.t < lat + 0.45
+    local commit = kind ~= "m1" and kind ~= "wait"
+    if (commit or r.i >= 3) and r.i > 1 and not landing and not (kind == "m1" and pending) then
+      self.route = nil
+      self.stats.combosDropped = (self.stats.combosDropped or 0) + 1
+      self.dropT = now
+      self:_setState(it, "PRESSURE", "combo dropped: the hits aren't landing")
+      return "abort"
+    end
+  end
   if kind == "wait" then
     if now - r.stepT >= st[2] then
       r.i = r.i + 1
@@ -4830,6 +4874,14 @@ function Brain:_finish(it, me, foes, tgt, snap, now)
     dbg.sees = sees
     local tr = cfg.think and self:_traits(tgt) or nil
     if tr then dbg.matchup = tr.kind end
+  end
+  if tgt and tgt._m then
+    local m = tgt._m
+    local hitT, missT, blkT = m.hitByMeT or -100, m.missT or -100, m.noDmgT or -100
+    local last = math.max(hitT, missT, blkT)
+    if now - last < 1.5 then
+      if last == hitT then dbg.lastHit = "landed" elseif last == missT then dbg.lastHit = "missed" else dbg.lastHit = "no damage (guard?)" end
+    end
   end
   if self.thought and now - self.thought.t < 1.2 then dbg.thinks = self.thought.text end
   if tgt and tgt._m and tgt._m.pAtk then dbg.pAtk2 = tgt._m.pAtk end
@@ -7327,6 +7379,7 @@ local function main()
       local txt = "AI: " .. tostring(it.state) .. "\n" .. tostring(it.reason or "")
       local dbg = it.debug
       if dbg and dbg.sees and dbg.sees ~= "-" then txt = txt .. "\nsees: " .. tostring(dbg.sees) end
+      if dbg and dbg.lastHit then txt = txt .. "\nlast punch: " .. tostring(dbg.lastHit) end
       if dbg and dbg.thinks then txt = txt .. "\nthinks: " .. tostring(dbg.thinks) end
       if dbg and (dbg.around or 0) > 1 then
         txt = txt .. "\n" .. tostring(dbg.around) .. " around"
@@ -8199,6 +8252,7 @@ local function main()
     brainToggle(Combat, "Stay out of effects", "Walk around tornadoes, coffins and other lingering effects; dash out when one holds you", "avoidHazards")
     brainToggle(Combat, "Don't get sandwiched", "Two on one: back out until both enemies are in front before attacking (people only standing near don't count)", "flankGuard")
     brainToggle(Combat, "No dash into a guard or counter", "A forward dash is stopped by a guard and caught by a counter: don't open with one into a raised guard, a counter stance or a ready counter", "safeDashIn")
+    brainToggle(Combat, "Check hits before continuing a combo", "A combo only goes on while it is landing: their health has to drop from its hit (or they are stunned or down) before the third punch, a jump, a slam, a dash or a move. Otherwise the combo is dropped", "confirmHits")
     brainToggle(Combat, "Hold a 4th punch that would miss", "A 4th punch that misses or lands on a guard stuns you: let the string go when they slip out of reach", "safeFourth")
     brainToggle(Combat, "Don't punch into armor", "A move with armor or invincibility that it recognises: stop the string and guard it (or stay out of it) instead of punching on", "respectArmor")
     brainToggle(Combat, "Dodge what can't be blocked", "A grab or an unblockable move it recognises: side dash or back dash out instead of guarding", "dodgeUnblockable")

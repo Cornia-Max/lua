@@ -110,6 +110,23 @@ New combo steps in 2.5: the mini uppercut (the 4th M1 with jump held, which laun
 
 The combos are tested for being valid (every move exists, order is right) and for being played in order. Whether each one is a true combo in the live game depends on ping and timing, and I haven't been able to check that in TSB itself. **Combat → Character styles** switches back to the generic combos.
 
+## Hit-confirmed combos
+
+New in 3.4. Up to 3.3 a combo, once started, ran to its end whether or not anything was landing: punches, jump, slam, dash and move, all thrown at air.
+
+Now it checks:
+
+- The first two punches of a string are thrown regardless; that is how a string starts.
+- From the third step on, and before every jump, slam, uppercut, dash or move, one of its hits has to have landed a moment ago. Landed means their health dropped from its hit, or the game shows them stunned or down.
+- If not, the combo is dropped and it reads the fight again.
+- A guard break is exempt: it is thrown into a guard on purpose.
+
+It also tells a miss from a guard. A punch that hit air (they were out of reach by the time it would land, or were down) no longer counts towards "they are blocking". Before, a few missed punches could send it jumping for a guard break at nobody.
+
+The label over its head shows what the last punch did: `landed`, `missed` or `no damage (guard?)`. Switch: **Combat → Check hits before continuing a combo**.
+
+The cost, measured: against the arena's Hard bots the check wins 9 of 12, and the same build without it wins 12 of 12. Dropping a combo gives up some pressure. I've left it on because it is what you asked for and it matches the real game, where the script can't see stuns directly and health is the only proof a hit landed.
+
 ## Speed on a phone, and what beats its techniques
 
 New in 3.3.
@@ -459,13 +476,13 @@ Latest results, at 90 ms simulated ping:
 
 | Check | Result |
 |---|---|
-| Brain spec (Luau) | 557 passed, 0 failed |
+| Brain spec (Luau) | 565 passed, 0 failed |
 | Roblox run: normal start on PC | 163 passed, 0 failed |
 | Roblox run: phone, no WindUI, controls fighting back | 49 passed, 0 failed |
 | Roblox run: start-up breaks halfway | 13 passed, 0 failed |
 | Real-game fight scenarios (9) | 62 passed, 0 failed |
 | Normal gauntlet, 12 seeds (the test requires all wins) | 12 of 12 won |
-| Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 12 of 12 won |
+| Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 9 of 12 won (12 of 12 with the hit check off) |
 | Brutal gauntlet (two bots attack at once, tougher bots) | 0 of 12 won |
 | Brain cost | about 0.45 ms per update in Fengari |
 | Prediction A/B at 150 ms ping, 16 seeds | Bullets hit 78% with prediction on vs 76% off; skills 50.5% vs 47.6% (measured on version 2.2) |
