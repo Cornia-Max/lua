@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   UNDYING HERO AI  ::  an AI that plays The Strongest Battlegrounds
-  Version 3.5.3-exp   (single-file build)
+  Version 3.5.4-exp   (single-file build)
 ================================================================================
 
   WHAT THIS IS
@@ -425,6 +425,17 @@
     it, the copy was cut off and nothing will run.
     Or use the one-line loader from the README.
 
+  THE WEIGHTS ON YOUR DEVICE (3.5.4)
+    Next to UndyingHeroAI_training.json (one long line the script loads) it
+    now writes UndyingHeroAI_weights.txt, made to be read: the network's
+    shape, every weight layer by layer, and what it knows about each player
+    (their rating, how often they guard, slip and land, which of its moves
+    worked on them). It is written with every save (at most once a minute),
+    when you tap LOGGED, and from Main -> "Save the weights where I can read
+    them". Both files are in the executor's workspace folder on the device
+    (for Delta, usually the Delta folder in the phone's storage, then
+    Workspace): open it with any file manager.
+
   THE MENU'S X (3.5.1)
     In WindUI the X on the window's top bar destroys the window for good,
     with every menu control ("You will not be able to open it again"). Here
@@ -512,7 +523,7 @@ local Brain = (function()
 --@@BRAIN_BEGIN
 local Brain = {}
 Brain.__index = Brain
-Brain.VERSION = "3.5.3-exp"
+Brain.VERSION = "3.5.4-exp"
 
 local sqrt, abs, floor, exp, log = math.sqrt, math.abs, math.floor, math.exp, math.log
 local cos, sin = math.cos, math.sin
@@ -8313,12 +8324,106 @@ local function main()
     for _ in pairs(brain.profiles or {}) do n = n + 1 end
     return n
   end
+  -- THE READABLE COPY. The training file is one long line of JSON for the
+  -- script to load. This is the same thing written out to be read: the
+  -- network's shape and every weight, layer by layer, and what it knows
+  -- about each player. It goes next to the training file, in the executor's
+  -- workspace folder on the device, where a file manager can open it.
+  Training.TEXT_FILE = "UndyingHeroAI_weights.txt"
+  function Training.report()
+    local L = {}
+    local function add(x) L[#L + 1] = x end
+    local lg = brain:learned()
+    local stamp = "?"
+    pcall(function() stamp = os.date("%Y-%m-%d %H:%M:%S") end)
+    add("UNDYING HERO AI: WHAT IT HAS LEARNED")
+    add("saved " .. tostring(stamp) .. "   version " .. tostring(Brain.VERSION))
+    add("The script loads " .. TRAINING_FILE .. " (the same data as JSON). This file is only for reading.")
+    add("")
+    add("NETWORK")
+    local net = brain.net
+    local sizes = net and net.sizes or {}
+    add("  shape: " .. table.concat(sizes, " -> ") .. "   (" .. tostring(lg.weights) .. " weights)")
+    add("  learning steps " .. tostring(lg.steps) .. ", samples " .. tostring(lg.samples) .. ", right "
+      .. tostring(math.floor((lg.acc or 0) * 100 + 0.5)) .. "% of the time")
+    add("  inputs: the last looks at a player (distance, closing speed, facing, speed, time since their last attack,")
+    add("          how often they attack, guarding, stunned, just hit by us, whether we are punching), their")
+    add("          fingerprint, and the crowd around us")
+    add("  outputs: will they attack / guard / dash / counter in the next 0.4 s")
+    if net and net.w then
+      for l = 1, #net.w do
+        local lo, hi, sum, n = math.huge, -math.huge, 0, 0
+        for j = 1, #net.w[l] do
+          for i = 1, #net.w[l][j] do
+            local w = net.w[l][j][i]
+            if w < lo then lo = w end
+            if w > hi then hi = w end
+            sum = sum + math.abs(w)
+            n = n + 1
+          end
+        end
+        add(string.format("  layer %d (%d -> %d): %d weights, from %.4f to %.4f, average size %.4f",
+          l, sizes[l] or 0, sizes[l + 1] or 0, n, n > 0 and lo or 0, n > 0 and hi or 0, n > 0 and sum / n or 0))
+      end
+    end
+    add("")
+    local names = {}
+    for name in pairs(brain.profiles or {}) do names[#names + 1] = name end
+    table.sort(names)
+    add("PLAYERS (" .. #names .. ")")
+    for _, name in ipairs(names) do
+      local p = brain.profiles[name]
+      local r = brain:_rate(p)
+      add(string.format("  %s: %s  | guards %d%% of our punches, slips %d%%, lands %d%% of theirs", name, r.kind,
+        math.floor(r.blocks * 100 + 0.5), math.floor(r.dodges * 100 + 0.5), math.floor(r.acc * 100 + 0.5)))
+      add(string.format("      watched %d s, %d swings (%d landed, %d hit air), %d guards, %d counters, dashed in %d times",
+        math.floor(p.seen or 0), p.swings or 0, p.landed or 0, p.whiffs or 0, p.blocks or 0, p.counters or 0, p.rushes or 0))
+      add(string.format("      our punches on them: %d landed, %d guarded, %d missed   they beat us %d, we beat them %d, careful %d%%",
+        p.myHit or 0, p.myBlocked or 0, p.myMiss or 0, p.beatMe or 0, p.iBeat or 0, math.floor((p.caution or 0) * 100 + 0.5)))
+    end
+    add("")
+    add("MOVES (thrown at each player, and how often they landed)")
+    local keys = {}
+    for key in pairs(brain.moveBook or {}) do keys[#keys + 1] = key end
+    table.sort(keys)
+    for _, key in ipairs(keys) do
+      local parts = {}
+      for mn, e in pairs(brain.moveBook[key]) do
+        parts[#parts + 1] = string.format("%s %.0f of %.0f", mn, e.hit or 0, e.n or 0)
+      end
+      table.sort(parts)
+      add("  " .. key .. ": " .. table.concat(parts, ", "))
+    end
+    add("")
+    add("EVERY WEIGHT (one line per neuron: its bias, then the weight on each of its inputs)")
+    if net and net.w then
+      for l = 1, #net.w do
+        add("layer " .. l)
+        for j = 1, #net.w[l] do
+          local row = {}
+          local src = net.w[l][j]
+          for i = 1, #src do row[i] = string.format("%.4f", src[i]) end
+          add(string.format("  %d: bias %.4f | %s", j, net.b[l][j] or 0, table.concat(row, " ")))
+        end
+      end
+    end
+    return table.concat(L, "\n")
+  end
+  -- Writes the readable copy (at most once a minute unless asked for now).
+  function Training.saveText(nowPlease)
+    if type(writefile) ~= "function" then return false end
+    if not nowPlease and now() - (State.textSavedAt or -100) < 60 then return true end
+    local ok = pcall(function() writefile(Training.TEXT_FILE, Training.report()) end)
+    if ok then State.textSavedAt = now() end
+    return ok
+  end
   local function saveTraining()
     if type(writefile) ~= "function" then return false end
     local ok = pcall(function() writefile(TRAINING_FILE, HttpService:JSONEncode(brain:exportTraining())) end)
     if ok then
       State.trainingSavedAt = now()
       brain.trainingDirty = false
+      Training.saveText(false)
     end
     return ok
   end
@@ -8561,7 +8666,9 @@ local function main()
     }, "\n")
   end
   local function showLogged()
-    notify("What the AI has logged", loggedText())
+    -- (the readable copy of the weights is written too, so it can be opened on the device)
+    local wrote = Training.saveText(true)
+    notify("What the AI has logged", loggedText() .. (wrote and ("\nWeights written to " .. Training.TEXT_FILE) or ""))
     if UI.loggedInfo then pcall(function() UI.loggedInfo:SetDesc(loggedText()) end) end
   end
   -- The menu switch is your choice (Perf.userLearn) and stays as you set it.
@@ -10292,6 +10399,14 @@ local function main()
     UI.loggedInfo = Main:Paragraph({ Title = "What it has logged", Desc = loggedText() })
     Main:Button({ Title = "Show what it has logged", Desc = "Same as the LOGGED button on the panel", Callback = showLogged })
     UI.trainInfo = Main:Paragraph({ Title = "Training", Desc = "Loaded " .. tostring(State.trainingLoaded or 0) .. " player(s) from the last runs. Saved to UndyingHeroAI_training.json after every win or loss and every 30 s." })
+    Main:Button({ Title = "Save the weights where I can read them",
+      Desc = "Writes " .. Training.TEXT_FILE .. " (every weight, and what it knows about each player) next to the training file, in your executor's workspace folder",
+      Callback = function()
+        saveTraining()
+        local ok = Training.saveText(true)
+        notify("Undying Hero AI", ok and ("Saved " .. Training.TEXT_FILE .. " and UndyingHeroAI_training.json in the executor's workspace folder (Delta: the Delta folder in your phone's storage, then Workspace)")
+          or "This executor can't write files (no writefile)")
+      end })
     Main:Button({ Title = "Save training now", Callback = function()
       local ok = saveTraining()
       notify("Undying Hero AI", ok and ("Training saved: " .. Training.count() .. " player(s)") or "This executor can't write files: training lasts for this run only")
@@ -11049,7 +11164,7 @@ local function main()
     Panel = Panel, Boot = Boot, Window = Window,
     SetEnabled = function(on, message) setEnabled(on, message, true) end,
     SetFightMode = setFightMode, SetFriend = setFriend, Destroy = destroy,
-    SaveTraining = saveTraining, LoadTraining = loadTraining, SetThinkView = setThinkView, Think = Think,
+    SaveTraining = saveTraining, LoadTraining = loadTraining, SetThinkView = setThinkView, Think = Think, Training = Training,
     LoggedText = loggedText, Perf = Perf, PerfGovern = Perf.govern, PerfText = Perf.text,
     Diagnostics = diagnosticsText,
   }

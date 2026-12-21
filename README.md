@@ -37,6 +37,19 @@ To skip WindUI completely and use only the button panel, run `getgenv().UndyingH
 - **Knows every character.** It reads your character from the move tools in your backpack, and switches its move list when you change character or awaken. To force a character, use **Main → Character** or the panel's **CHAR** button (it cycles through all 13, then back to Auto).
 - **Knows the enemy's character too.** It reads the game's own name for their character, so it knows who has a counter (and which counters bounce projectiles back), what each of their moves reaches, and when they awaken. It keeps away from an awakened enemy.
 
+## The weights on your device
+
+The script keeps its training in `UndyingHeroAI_training.json`, one long line it loads on the next run. From 3.5.4 it also writes **`UndyingHeroAI_weights.txt`**, made to be read:
+
+- the network's shape and each layer's range
+- every weight, one line per neuron
+- each player it knows: their rating, how often they guard, slip and land, and whether they dash in
+- which of its moves landed on each player
+
+It is written with every save (at most once a minute), when you tap **LOGGED**, and from **Main → Save the weights where I can read them**.
+
+Both files are in the executor's workspace folder on the device. For Delta that is usually the `Delta` folder in the phone's storage, then `Workspace`. Open it with any file manager.
+
 ## The menu's X
 
 In WindUI the X on the window's top bar destroys the window for good, with every menu control. From 3.5.1 the X only hides the window, like the `-` beside it. The **OPEN / CLOSE MENU** button on the panel, `RightShift`, or WindUI's own open button brings it back.
@@ -519,7 +532,7 @@ This runs:
   - a phone where WindUI can't be downloaded and the game's own controls fight the AI's movement
   - a start-up that breaks halfway, to check the error box and the clean-up
 - nine real-game fight scenarios in the Roblox mock (see below)
-- fourteen runtime cases, one per fault the 3.5 code review found in the Roblox half (each starts from a freshly loaded script, and each fails on the build that had the fault)
+- fifteen runtime cases, one per fault the 3.5 code review found in the Roblox half (each starts from a freshly loaded script, and each fails on the build that had the fault)
 - the headless gauntlet
 
 Latest results, at 90 ms simulated ping:
@@ -531,10 +544,10 @@ Latest results, at 90 ms simulated ping:
 | Roblox run: phone, no WindUI, controls fighting back | 49 passed, 0 failed |
 | Roblox run: start-up breaks halfway | 13 passed, 0 failed |
 | Real-game fight scenarios (9) | 63 passed, 0 failed |
-| Runtime cases (14) | 154 passed, 0 failed |
+| Runtime cases (15) | 162 passed, 0 failed |
 | Normal gauntlet, 12 seeds (the test requires 10 wins) | 11 of 12 won (12 of 12 on 3.4; the seed it loses changes with any small tweak) |
 | Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 10 of 12 won (9 of 12 on 3.4) |
-| Arena on 3.5.1 to 3.5.3 | not run in full (the two gauntlet lines above were measured on 3.5.0; a Normal run on 3.5.1 gave 10 of 12) |
+| Arena on 3.5.1 to 3.5.4 | not run in full (the two gauntlet lines above were measured on 3.5.0; a Normal run on 3.5.1 gave 10 of 12) |
 | Brutal gauntlet (two bots attack at once, tougher bots) | 0 of 12 won when last measured (version 2.5); not run since |
 | Brain cost | about 0.45 ms per update in Fengari |
 | Prediction A/B at 150 ms ping, 16 seeds | Bullets hit 78% with prediction on vs 76% off; skills 50.5% vs 47.6% (measured on version 2.2) |

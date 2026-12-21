@@ -15,6 +15,7 @@
 --   sees      their character by the game's name for it; awakened only by the game's flag; the wall beside us
 --   close     the X on the WindUI window hides the menu instead of removing it for good
 --   blast     a blast moved by script is seen flying at us, from behind too; a new effect in front of a facing player is their shot
+--   weights   a readable copy of the weights is written next to the training file
 
 local passed, failed = 0, 0
 local CASE = MockCase or "lock"
@@ -843,6 +844,31 @@ elseif CASE == "blast" then
   guessed = false
   RunFrames(10)
   check("and dropped once it turns out not to move", guessed == false)
+elseif CASE == "weights" then
+  ----------------------------------------------------------------------------
+  -- a copy of the weights that can be read, written next to the training file
+  local files = {}
+  writefile = function(name, text) files[name] = text end
+  local _, r = addPlayer("Rival", Vector3.new(0, 3, -6))
+  E["AI Enabled"]:Set(true)
+  RunFrames(60 * 3)
+  api.SaveTraining()
+  local txt = files["UndyingHeroAI_weights.txt"]
+  check("the training file is still written", type(files["UndyingHeroAI_training.json"]) == "string")
+  check("a readable copy is written next to it", type(txt) == "string" and #txt > 2000, txt and #txt)
+  txt = txt or ""
+  check("it says what the network looks like", string.find(txt, "shape: 92 -> 128 -> 64 -> 4", 1, true) ~= nil)
+  check("it lists every layer's weights", string.find(txt, "EVERY WEIGHT", 1, true) ~= nil and string.find(txt, "\nlayer 3\n", 1, true) ~= nil)
+  local _, rows = string.gsub(txt, "\n  %d+: bias ", "")
+  check("one line per neuron (128 + 64 + 4)", rows == 196, rows)
+  check("it lists the players it knows", string.find(txt, "PLAYERS (", 1, true) ~= nil and string.find(txt, "Rival", 1, true) ~= nil)
+  -- not rewritten on every save, but at once when asked for
+  files["UndyingHeroAI_weights.txt"] = nil
+  api.SaveTraining()
+  check("it isn't rewritten on every save (once a minute)", files["UndyingHeroAI_weights.txt"] == nil)
+  local okBtn = pcall(function() E["Show what it has logged"]:Press() end)
+  if not okBtn then api.Training.saveText(true) end
+  check("asked for, it is written at once", type(files["UndyingHeroAI_weights.txt"]) == "string")
 else
   error("unknown MockCase " .. tostring(CASE))
 end
