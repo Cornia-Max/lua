@@ -104,6 +104,7 @@ check("panel folds", P.collapsed == true and P.body.Visible == false)
 fold.Activated:Fire()
 check("panel unfolds", P.collapsed == false and P.body.Visible == true)
 
+check("a phone starts on the phone speed level", api.Perf.level >= 1 and api.Settings.BrainHz <= 45, api.Perf.level)
 check("no runtime errors", api.State.errors == 0, api.State.lastError)
 api.Destroy()
 check("panel removed", MockPlayerGui:FindFirstChild("UndyingHeroAI_Panel") == nil)

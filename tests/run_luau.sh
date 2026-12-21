@@ -10,6 +10,9 @@ mkdir -p build
 
 echo "== luau-compile (syntax) =="
 luau-compile --binary UndyingHeroAI.lua > /dev/null && echo "ok"
+# also unoptimised: that is where Lua's limit of 200 local variables per function shows up
+# (an executor that compiles this way would refuse to load the script)
+luau-compile -O0 --binary UndyingHeroAI.lua > /dev/null && echo "ok (unoptimised: under the 200-locals limit)"
 
 echo "== brain spec =="
 {

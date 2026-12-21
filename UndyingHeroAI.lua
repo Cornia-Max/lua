@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   UNDYING HERO AI  ::  an AI that plays The Strongest Battlegrounds
-  Version 3.2.0-exp   (single-file build)
+  Version 3.3.0-exp   (single-file build)
 ================================================================================
 
   WHAT THIS IS
@@ -45,6 +45,25 @@
     Combat tab -> "Character styles" switches this off (generic combos).
     Wall combos: when the game offers one (someone knocked into a wall) it
     takes it at once.
+
+  SPEED ON A PHONE, AND WHAT BEATS ITS TECHNIQUES (new in 3.3)
+    * Speed governor: it measures the game's frame rate and how long the
+      script takes per frame, and moves between four load levels (full 60
+      decisions a second, phone 45, light 30, minimum 20 with learning
+      paused). A phone starts on "phone". Main tab: Speed, Automatic speed,
+      Speed mode.
+    * From research on what beats its techniques (TSB wiki):
+      - a 4th punch that misses or lands on a guard stuns the one who threw
+        it: with three thrown and the target slipping out of reach, it lets
+        the string go;
+      - a forward dash is stopped by a guard and caught by a counter: it
+        doesn't open with one into a raised guard, a counter stance or a
+        ready counter;
+      - some moves can't be countered (Crushing Pull, Windstorm Fury, Weboom,
+        Collateral Ruin): it doesn't throw its counter at them;
+      - more moves are marked as armored or invincible, so it doesn't punch
+        into them when it recognises them.
+      Burst isn't used: the game's Arsenal Update removed it for now.
 
   THE PHONE-SIZED NETWORK (new in 3.2)
     About 20,000 weights (20,420), thirty times the 3.1 one, and built to
@@ -103,8 +122,10 @@
       against that player 900 times (300 for each of three plans: punch
       first, break their guard, let them swing and punish), with what their
       profile says they do: how often they guard, swing first, counter.
-      The plan that comes out best is used. With little known about someone
-      it punches first and learns.
+      The plan that comes out best is shown (thinking view, label). Acting on
+      it is off by default since 3.3: in arena testing, letting it change how
+      the AI opens lost fights the plain logic wins. Combat tab -> Act on the
+      simulated plan turns it on.
     * Training: a profile per player name. It counts what they do (swings,
       guards, counters, dashes), the hits they land and take on anyone it
       can see, not only in its own fights, and how its own punches fared
@@ -380,7 +401,7 @@ local Brain = (function()
 --@@BRAIN_BEGIN
 local Brain = {}
 Brain.__index = Brain
-Brain.VERSION = "3.2.0-exp"
+Brain.VERSION = "3.3.0-exp"
 
 local sqrt, abs, floor, exp, log = math.sqrt, math.abs, math.floor, math.exp, math.log
 local cos, sin = math.cos, math.sin
@@ -1246,12 +1267,14 @@ Brain.DEFAULTS = {
   counterFresh = 0.2,      -- our own counter is only thrown this soon after their swing starts
   useStyle = true,         -- play each character its own way (Brain.STYLES): its combos, way in, crowd move
   blockGuesses = true,     -- guard animations the host could only guess at (the Roblox host turns this off)
-  simWait = true,          -- allow the simulated plan "guard up, let them swing" (the Roblox host turns this off)
+  simAct = false,          -- act on the simulated plan (off: it is worked out and shown only; acting on it lost arena fights)
+  simWait = true,          -- with simAct: allow the plan "guard up, let them swing" (the Roblox host turns this off)
   learnLive = true,        -- train the attack-predictor network while playing
   netHidden = { 24, 16 },  -- hidden layers (the Roblox host asks for { 128, 64 })
   netHistory = 1,          -- how many past looks at a player go in (the Roblox host: 8, about 1.6 s)
   netEmbed = 0,            -- size of each player's learned fingerprint (the Roblox host: 8)
   netBudget = 2,           -- learning steps per update at most (keeps every frame cheap)
+  netLook = 0.2,           -- seconds between looks at the same player
   netRate = 0.03,          -- learning rate
   simulate = true,         -- play the next exchange out many times against what is known of this player, take the best plan
   simRollouts = 300,       -- simulated exchanges per plan (3 plans) each time it decides
@@ -1261,6 +1284,8 @@ Brain.DEFAULTS = {
   learnRoutes = true,      -- per opponent: favour the combos that have taken the most health off them
   dodgeUnblockable = true, -- a move a guard doesn't stop (grab, unblockable): dash out instead of blocking
   respectArmor = true,     -- a move with armor or i-frames (known by id or name): don't punch into it
+  safeDashIn = true,       -- no forward-dash opener into a guard, a counter stance or a ready counter
+  safeFourth = true,       -- don't throw the 4th punch at someone slipping out of reach (a missed 4th stuns us)
   standoff = false,        -- true: the old per-tactic waiting distances (circles out of reach)
   directClose = true,      -- inside 12 studs walk straight at them: no strafing, no circling
   readDownslam = true,     -- they jump at our guard mid-string: counter or dodge the downslam
@@ -1564,7 +1589,9 @@ function Brain:_simulate(me, tgt, now)
   local haveCounter = self:_roleReady(me, "counter") ~= nil
   local fear = 1 + (p.caution or 0)
   local N = cfg.simRollouts or 300
-  local rand = self.rand
+  -- its own random stream: the simulations must not disturb the dice the real decisions roll
+  if not self.simRand then self.simRand = makeRng((tonumber(cfg.seed) or 1) + 31337) end
+  local rand = self.simRand
   local sum = { rush = 0, ["break"] = 0, wait = 0 }
   for _ = 1, N do
     -- rush: punch first
@@ -2204,7 +2231,7 @@ function Brain:_learnLive(foes, now)
   for i = 1, #foes do
     local o = foes[i]
     local m = o._m
-    if m and o._d <= 14 and not o.ragdolled and now - (m.nnAt or -10) >= 0.2 and (m.nnAt or -10) < oldest then
+    if m and o._d <= 14 and not o.ragdolled and now - (m.nnAt or -10) >= (self.cfg.netLook or 0.2) and (m.nnAt or -10) < oldest then
       pick, oldest = o, m.nnAt or -10
     end
   end
@@ -3115,6 +3142,18 @@ function Brain:_runRoute(it, me, tgt, moves, free, now, lat)
       while r.steps[r.i] and r.steps[r.i][1] == "m1" do r.i = r.i + 1 end
       r.stepT = now
     elseif tgt._d <= kit.m1Range + 0.8 and self:_canM1(now) then
+      -- The 4th punch of a string that misses or lands on a guard stuns the
+      -- one who threw it. With three thrown and them slipping out of reach,
+      -- the string is let go instead.
+      local fourth = cfg.safeFourth and self.combo >= 3 and now - self.lastM1 <= kit.comboReset
+      if fourth and not tgt.stunned then
+        local px, pz = self:_predict(tgt, tgt._m, lat + (kit.m1Windup or 0.12))
+        if hyp(px - me.pos.x, pz - me.pos.z) > kit.m1Range + 0.2 then
+          self.stats.fourthsHeld = (self.stats.fourthsHeld or 0) + 1
+          self.route = nil
+          return "abort"
+        end
+      end
       self:_m1(it, now)
       r.i = r.i + 1
       r.stepT = now
@@ -3413,6 +3452,7 @@ function Brain:_defend(it, me, foes, threat, free, now, lat)
   if csrc and threat.kind == "melee" then
     if fin(csrc.actionT) and now - csrc.actionT > (cfg.counterFresh or 0.2) + (cfg.reactionTime or 0) then readOk = false end
     if csrc.countering then readOk = false end
+    if csrc.attackUncounterable then readOk = false end      -- a counter doesn't catch this move
     local reach = (tonumber(csrc.attackRange) or cfg.assumedEnemyReach) + 0.5
     if csrc._d and csrc._d > reach then readOk = false end
   end
@@ -3801,7 +3841,11 @@ function Brain:_approach(it, me, tgt, free, now, lat, moves, tactic)
     self:_setState(it, "APPROACH", "side dash juke")
     return
   end
-  if free and cfg.autoDash and (tactic.name ~= "zone" or not cfg.standoff) and d >= 8 and d <= 20 and self:_isReady("front", me)
+  -- (A forward dash is stopped by a guard and caught by a counter: not into
+  -- a raised guard, a counter stance or a counter that is ready.)
+  local dashBeaten = cfg.safeDashIn and (tgt.blocking or tgt.countering
+                     or (tgt._m.hasCounter and self:_up(tgt._m, "counter") and tgt._facing > 0.3))
+  if free and cfg.autoDash and not dashBeaten and (tactic.name ~= "zone" or not cfg.standoff) and d >= 8 and d <= 20 and self:_isReady("front", me)
      and self.rand() < aggr then
     local px, pz = self:_predict(tgt, tgt._m, lat + 0.15)
     it.lookAt = { x = px, y = tgt.pos.y, z = pz }
@@ -3983,7 +4027,10 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
     plan = self.plan
     if not plan or plan.id ~= tgt.id or now - plan.t > 0.6 then plan = self:_simulate(me, tgt, now) end
   end
-  if cfg.simWait and plan and plan.name == "wait" and not tgt.attacking and tgt._facing > 0.3 and cfg.autoBlock
+  -- The plan is worked out and shown, but only acted on with simAct: in the
+  -- arena, acting on it (opening with a guard break because the simulations
+  -- said so) lost fights the plain logic wins (Hard: 8 of 12 against 12 of 12).
+  if cfg.simAct and cfg.simWait and plan and plan.name == "wait" and not tgt.attacking and tgt._facing > 0.3 and cfg.autoBlock
      and now >= (self.waitDone or 0) then
     -- guard up for a moment: the simulations say they swing first
     self.waitSince = self.waitSince or now
@@ -4002,7 +4049,7 @@ function Brain:_offense(it, me, tgt, foes, free, now, lat, tactic)
   else
     self.waitSince = nil
   end
-  local openBreak = plan ~= nil and plan.name == "break" and not tgt.blocking and now >= (self.breakDone or 0)
+  local openBreak = cfg.simAct and plan ~= nil and plan.name == "break" and not tgt.blocking and now >= (self.breakDone or 0)
   if openBreak then self.breakDone = now + 2.5 end
 
   if tgt.blocking or openBreak then
@@ -5049,6 +5096,10 @@ local function main()
     TurnSpeed = 0,                      -- character turn speed in degrees per second (0 = instant)
     WallCombo = true,                   -- take a wall combo when the game offers one
     ShowThreats = true,                 -- red highlight on whoever is attacking, a line along a thrown object's path
+    AutoPerf = true,                    -- watch the frame rate and the script's own cost, and lighten the load to keep the game smooth
+    ScanEvery = 0.1,                    -- seconds between searches for thrown objects and effects
+    AuraEvery = 1,                      -- seconds between aura checks per player
+    ThinkEvery = 0.1,                   -- seconds between redraws of the thinking view
     -- friends: players the AI never targets or hits (Friends tab)
     Friends = {},                       -- [username] = true, saved between runs
     ProtectFriends = true,
@@ -5630,6 +5681,19 @@ local function main()
   -- Animation names. Many games name an animation after its move ("Crossfire")
   -- or what it does ("Block", "Counter"). Every character's move names are
   -- known from the kits, so a name match tells exactly which move it is.
+  -- From the TSB wiki's move pages (December 2026). Armor or i-frames: punches
+  -- don't stop the move or don't touch its user. Uncounterable: a counter
+  -- stance doesn't catch it. Used on top of what the kits already say.
+  local MOVE_NOTES = { armor = {}, uncounter = {} }
+  for _, n in ipairs({ "Collateral Ruin", "Vanishing Kick", "Table Flip", "Serious Punch", "Omni-Directional Punch",
+                       "The Final Hunt", "Rock Splitting Fist", "God Slayer", "Great Fajin", "Thunder Kick",
+                       "Speedblitz Dropkick", "Incinerate", "Fourfold Flashstrike", "Savage Tornado", "Brutal Beatdown",
+                       "Strength Difference", "Atomic Slash", "Solar Cleave", "Cosmic Strike", "Terrible Tornado",
+                       "Psychic Ricochet", "Twin Fangs", "Last Breath", "Photon Edge", "Photon Dive", "Stoic Bomb",
+                       "Five Seasons", "Unlimited Flex Works" }) do
+    MOVE_NOTES.armor[n] = true
+  end
+  for _, n in ipairs({ "Crushing Pull", "Windstorm Fury", "Weboom", "Collateral Ruin" }) do MOVE_NOTES.uncounter[n] = true end
   local moveByName = nil
   local function animMoveIndex()
     if moveByName then return moveByName end
@@ -5646,7 +5710,8 @@ local function main()
             elseif mv.poke or mv.ranged or mv.projectileSpeed then action, kind = "ranged", "ranged" end
             moveByName[#moveByName + 1] = { n = n, action = action, kind = kind, range = mv.range, name = mv.name,
                                             unblockable = (mv.unblockable or mv.grab) and true or false,
-                                            armor = (mv.armor or mv.iframes) and true or false }
+                                            armor = (mv.armor or mv.iframes or MOVE_NOTES.armor[mv.name]) and true or false,
+                                            uncounterable = (mv.uncounterable or MOVE_NOTES.uncounter[mv.name]) and true or false }
           end
         end
       end
@@ -5896,7 +5961,7 @@ local function main()
       elseif bar <= 0.5 then a.full = false; a.draining = false end
       a.ult = bar
     end
-    if withAura and Settings.AuraDetect and t - a.auraT >= 1 then
+    if withAura and Settings.AuraDetect and t - a.auraT >= (Settings.AuraEvery or 1) then
       a.auraT = t
       local n = auraCount(model)
       if n then
@@ -6052,7 +6117,7 @@ local function main()
   local effectSeen, effectSweepAt = {}, -10   -- obj -> first / last sighting (swept when unseen for 5 s)
   local function scanProjectiles(myPos, myChar)
     local t = now()
-    if t - projScanAt >= 0.1 then
+    if t - projScanAt >= (Settings.ScanEvery or 0.1) then
       projScanAt = t
       projParts, hazParts = {}, {}
       local seen = {}
@@ -6268,7 +6333,8 @@ local function main()
   -- start from nothing. Needs an executor with writefile / readfile.
   ------------------------------------------------------------------------------
   local TRAINING_FILE = "UndyingHeroAI_training.json"
-  local function countProfiles()
+  local Training = {}
+  function Training.count()
     local n = 0
     for _ in pairs(brain.profiles or {}) do n = n + 1 end
     return n
@@ -6290,7 +6356,7 @@ local function main()
       if ok then State.trainingLoaded = n end
     end)
   end
-  local function forgetTraining()
+  function Training.forget()
     brain.profiles, brain.routeBook = {}, {}
     for _, m in pairs(brain.mem) do m.prof = nil end
     saveTraining()
@@ -6305,8 +6371,7 @@ local function main()
   -- Underneath: how many exchanges it has simulated (Simulation 2), the plan
   -- they gave, and what it knows about its target.
   ------------------------------------------------------------------------------
-  local Think = { on = false, gui = nil, dots = {}, at = -10 }
-  local THINK_R, THINK_PX = 60, 105        -- studs shown from the middle, and pixels for that
+  local Think = { on = false, gui = nil, dots = {}, at = -10, R = 60, PX = 105 }   -- R: studs shown from the middle; PX: pixels for that
   local function thinkDot(i)
     local d = Think.dots[i]
     if d then return d end
@@ -6345,11 +6410,11 @@ local function main()
   local function updateThinkView(root)
     if not Think.on or not Think.gui then return end
     local t = now()
-    if t - Think.at < 0.1 then return end
+    if t - Think.at < (Settings.ThinkEvery or 0.1) then return end
     Think.at = t
     local ts = brain:thinkingSpace()
     local mx, mz = root.Position.X, root.Position.Z
-    local scale = THINK_PX / THINK_R
+    local scale = Think.PX / Think.R
     local shown, target = 0, nil
     for i, e in ipairs(ts.ents) do
       local d = thinkDot(i)
@@ -6373,7 +6438,7 @@ local function main()
       d.dot.Visible, d.ghost.Visible, d.face.Visible, d.name.Visible = false, false, false, false
     end
     local lg = brain:learned()
-    local lines = { "Simulation 1: tracking " .. #ts.ents .. " player(s), " .. countProfiles() .. " known in training",
+    local lines = { "Simulation 1: tracking " .. #ts.ents .. " player(s), " .. Training.count() .. " known in training",
                     "Simulation 2: " .. tostring(ts.sims) .. " exchanges simulated",
                     string.format("Network: %d weights, %d samples learned, right %d%% of the time",
                       lg.weights, lg.samples, math.floor(lg.acc * 100 + 0.5)) }
@@ -6392,6 +6457,66 @@ local function main()
     end
     Think.text.Text = table.concat(lines, "\n")
   end
+  ------------------------------------------------------------------------------
+  -- SPEED GOVERNOR: keeps the game smooth on the device it runs on. It
+  -- measures the frame rate and how long the script itself takes per frame,
+  -- and moves between four load levels. Lower levels think a little less
+  -- often and learn a little less per frame; the fighting logic is the same.
+  --   0 full      60 decisions/s, 2 learning steps per frame, scans 10x/s
+  --   1 phone     45 decisions/s, 1 learning step, scans 7x/s
+  --   2 light     30 decisions/s, 1 learning step, looks 3x/s, scans 5x/s
+  --   3 minimum   20 decisions/s, learning paused (it keeps what it knows), scans 3x/s
+  ------------------------------------------------------------------------------
+  local Perf = { level = -1, fps = 60, cost = 0, at = -10, goodSince = nil, userLearn = true }
+  Perf.LEVELS = {
+    [0] = { name = "full",    hz = 60, budget = 2, look = 0.2,  scan = 0.1,  aura = 1, sims = 300, think = 0.1, learn = true },
+    [1] = { name = "phone",   hz = 45, budget = 1, look = 0.2,  scan = 0.15, aura = 2, sims = 300, think = 0.15, learn = true },
+    [2] = { name = "light",   hz = 30, budget = 1, look = 0.3,  scan = 0.2,  aura = 3, sims = 150, think = 0.2, learn = true },
+    [3] = { name = "minimum", hz = 20, budget = 0, look = 0.5,  scan = 0.3,  aura = 6, sims = 100, think = 0.3, learn = false },
+  }
+  function Perf.apply(level, quiet)
+    level = math.max(0, math.min(3, level))
+    if level == Perf.level then return end
+    local L = Perf.LEVELS[level]
+    Perf.level = level
+    Settings.BrainHz, Settings.ScanEvery, Settings.AuraEvery, Settings.ThinkEvery = L.hz, L.scan, L.aura, L.think
+    brain:configure({ netBudget = L.budget, netLook = L.look, simRollouts = L.sims,
+                      learnLive = L.learn and Perf.userLearn })
+    if not quiet then notify("Undying Hero AI", "Speed: " .. L.name .. " mode (" .. L.hz .. " decisions a second)") end
+    if UI.perfInfo then pcall(function() UI.perfInfo:SetDesc("Mode: " .. L.name) end) end
+  end
+  -- fps: the game's frame rate; cost: milliseconds of script per frame
+  function Perf.govern(fps, cost)
+    Perf.fps, Perf.cost = fps, cost
+    if not Settings.AutoPerf then return end
+    local t = now()
+    local frame = 1000 / math.max(fps, 1)
+    local heavy = fps < 38 or cost > frame * 0.18          -- the game is struggling, or we take too much of a frame
+    local easy = fps > 52 and cost < frame * 0.06
+    if heavy then
+      Perf.goodSince = nil
+      if t - Perf.at > 3 and Perf.level < 3 then
+        Perf.at = t
+        Perf.apply(Perf.level + 1)
+      end
+    elseif easy then
+      Perf.goodSince = Perf.goodSince or t
+      if t - Perf.goodSince > 12 and t - Perf.at > 12 and Perf.level > 0 then
+        Perf.at, Perf.goodSince = t, nil
+        Perf.apply(Perf.level - 1)
+      end
+    else
+      Perf.goodSince = nil
+    end
+  end
+  function Perf.text()
+    local L = Perf.LEVELS[math.max(Perf.level, 0)]
+    return string.format("Mode: %s (%d decisions a second)   game: %d fps   script: %.2f ms a frame   automatic: %s",
+      L.name, L.hz, math.floor(Perf.fps + 0.5), Perf.cost, Settings.AutoPerf and "on" or "off")
+  end
+  -- a phone starts on the phone level; the governor moves it from there
+  Perf.apply(IS_TOUCH and 1 or 0, true)
+
   -- WHAT IT HAS LOGGED: the counter behind the LOGGED button and the Main tab
   local function loggedText()
     local lg = brain:learned()
@@ -6410,7 +6535,8 @@ local function main()
     if UI.loggedInfo then pcall(function() UI.loggedInfo:SetDesc(loggedText()) end) end
   end
   local function setLiveLearning(on)
-    brain:configure({ learnLive = on and true or false })
+    Perf.userLearn = on and true or false
+    brain:configure({ learnLive = on and Perf.LEVELS[math.max(Perf.level, 0)].learn and true or false })
     if UI.liveToggle then pcall(function() UI.liveToggle:Set(brain.cfg.learnLive) end) end
     if Panel then Panel.refresh() end
   end
@@ -6658,6 +6784,7 @@ local function main()
             if attacking and info.move.unblockable then o.attackUnblockable = true end
             -- armor or i-frames: punches don't stop this move (or don't touch its user)
             if attacking and info.move.armor then o.attackArmor = true end
+            if attacking and info.move.uncounterable then o.attackUncounterable = true end
           end
           -- state markers on the character: a counter stance, a dash
           if marker(model, "Counter") or marker(model, "HunterCounter") or marker(model, "AtomicCounter") then
@@ -7216,6 +7343,8 @@ local function main()
     if not State.enabled then return end
     local char, hum, root = getChar()
     if not char then return end
+    local stepClock = os.clock()
+    if type(dt) == "number" and dt > 0 then State.fpsEma = (State.fpsEma or 60) + (1 / dt - (State.fpsEma or 60)) * 0.05 end
     -- training: saved after a win or a loss, and every 30 s while fighting
     if brain.trainingDirty or now() - (State.trainingSavedAt or -10) > 30 then
       State.trainingSavedAt = now()
@@ -7768,6 +7897,7 @@ local function main()
       "VirtualInputManager: " .. tostring(VIM ~= nil) .. "   controls module: " .. tostring(Controls and true or false),
       "AI on: " .. tostring(State.enabled) .. "   runtime errors: " .. State.errors .. "   last: " .. tostring(State.lastError),
       "last switched off by: " .. tostring(State.offWhy or "-"),
+      "speed: " .. Perf.text(),
       "game remote (Communicate): " .. tostring(Remote.get() ~= nil) .. "   M1 method: " .. tostring(Settings.M1Method)
         .. "   dash method: " .. tostring(Settings.DashMethod) .. "   messages sent: " .. tostring(State.msgSent or 0)
         .. " (punches " .. tostring(State.m1Msgs or 0) .. ", moves " .. tostring(State.moveMsgs or 0) .. ")   dashes seen: "
@@ -7998,6 +8128,15 @@ local function main()
         v = v and true or false
         if v ~= Think.on then setThinkView(v) end
       end })
+    UI.perfInfo = Main:Paragraph({ Title = "Speed", Desc = Perf.text() })
+    Main:Toggle({ Title = "Automatic speed", Desc = "Watches the game's frame rate and the script's own cost and lightens its load to keep the game smooth (thinks a little less often, learns a little less per frame). Off = stays on the mode below",
+      Value = Settings.AutoPerf, Callback = function(v) Settings.AutoPerf = v and true or false end })
+    Main:Dropdown({ Title = "Speed mode", Desc = "Full: 60 decisions a second. Phone: 45. Light: 30. Minimum: 20, learning paused. Automatic speed moves between them by itself",
+      Values = { "full", "phone", "light", "minimum" }, Value = Perf.LEVELS[math.max(Perf.level, 0)].name,
+      Callback = function(v)
+        if type(v) == "table" then v = v[1] or v.Title end
+        for lv = 0, 3 do if Perf.LEVELS[lv].name == v then Perf.apply(lv) end end
+      end })
     UI.liveToggle = Main:Toggle({ Title = "Live learning (neural network)", Desc = "A small neural network learns while you play: from what it sees of each player it predicts whether they are about to attack. Off = it stops learning and keeps what it knows",
       Value = brain.cfg.learnLive, Callback = function(v)
         v = v and true or false
@@ -8008,10 +8147,10 @@ local function main()
     UI.trainInfo = Main:Paragraph({ Title = "Training", Desc = "Loaded " .. tostring(State.trainingLoaded or 0) .. " player(s) from the last runs. Saved to UndyingHeroAI_training.json after every win or loss and every 30 s." })
     Main:Button({ Title = "Save training now", Callback = function()
       local ok = saveTraining()
-      notify("Undying Hero AI", ok and ("Training saved: " .. countProfiles() .. " player(s)") or "This executor can't write files: training lasts for this run only")
+      notify("Undying Hero AI", ok and ("Training saved: " .. Training.count() .. " player(s)") or "This executor can't write files: training lasts for this run only")
     end })
     Main:Button({ Title = "Forget all training", Desc = "Start from nothing again", Callback = function()
-      forgetTraining()
+      Training.forget()
       notify("Undying Hero AI", "Training forgotten")
     end })
     UI.humanToggle = Main:Toggle({ Title = "Humanize", Desc = "Play like a person: no camera lock (the view turns toward the enemy naturally), human reaction time, and the character turns instead of snapping round",
@@ -8059,6 +8198,8 @@ local function main()
     brainToggle(Combat, "Read forward dashes", "Someone dashing at you from up to 20 studs: side dash out of the line, or block it", "expRushRead")
     brainToggle(Combat, "Stay out of effects", "Walk around tornadoes, coffins and other lingering effects; dash out when one holds you", "avoidHazards")
     brainToggle(Combat, "Don't get sandwiched", "Two on one: back out until both enemies are in front before attacking (people only standing near don't count)", "flankGuard")
+    brainToggle(Combat, "No dash into a guard or counter", "A forward dash is stopped by a guard and caught by a counter: don't open with one into a raised guard, a counter stance or a ready counter", "safeDashIn")
+    brainToggle(Combat, "Hold a 4th punch that would miss", "A 4th punch that misses or lands on a guard stuns you: let the string go when they slip out of reach", "safeFourth")
     brainToggle(Combat, "Don't punch into armor", "A move with armor or invincibility that it recognises: stop the string and guard it (or stay out of it) instead of punching on", "respectArmor")
     brainToggle(Combat, "Dodge what can't be blocked", "A grab or an unblockable move it recognises: side dash or back dash out instead of guarding", "dodgeUnblockable")
     Combat:Toggle({ Title = "Show detected attacks", Desc = "Red highlight on whoever is attacking it, and a red line along the path of a thrown object it sees coming",
@@ -8074,6 +8215,7 @@ local function main()
     brainToggle(Combat, "Use Awakening (G)", "Awaken when the bar is full", "useUltimate")
     brainToggle(Combat, "Guard guessed animations", "Also guard animations it doesn't recognise. Off by default: it made it stand behind its guard next to people instead of punching", "blockGuesses")
     brainToggle(Combat, "Guard on a predicted rhythm", "Raise the guard just before the next punch of a rhythm it thinks it sees. Off by default", "expAnticipation")
+    brainToggle(Combat, "Act on the simulated plan", "Let the simulated exchanges change how it opens (guard break first, or wait for their swing). Off by default: in testing it lost fights the plain logic wins. The plan is still worked out and shown", "simAct")
     brainToggle(Combat, "Let them swing first", "Allow the simulated plan that waits behind the guard for their swing. Off by default", "simWait")
     brainToggle(Combat, "Simulate before committing", "Play the next exchange out hundreds of times against what it knows of this player (how often they guard, swing first, counter) and take the plan that comes out best", "simulate")
     brainToggle(Combat, "Think before a move", "Weigh each move's chance to land where the target will be (their speed, your ping, the move's windup); throw the best one, or none and keep punching", "think")
@@ -8602,7 +8744,16 @@ local function main()
   end))
 
   track(RunService.Heartbeat:Connect(function(dt)
+    local c0 = os.clock()
     local ok, err = pcall(step, dt)
+    if State.enabled then
+      State.costEma = (State.costEma or 0) + ((os.clock() - c0) * 1000 - (State.costEma or 0)) * 0.05
+      if now() - (State.perfAt or -10) > 1 then
+        State.perfAt = now()
+        pcall(Perf.govern, State.fpsEma or 60, State.costEma or 0)
+        if UI.perfInfo then pcall(function() UI.perfInfo:SetDesc(Perf.text()) end) end
+      end
+    end
     if not ok then
       State.errors = State.errors + 1
       State.lastError = tostring(err)
@@ -8695,7 +8846,7 @@ local function main()
     SetEnabled = function(on, message) setEnabled(on, message, true) end,
     SetFightMode = setFightMode, SetFriend = setFriend, Destroy = destroy,
     SaveTraining = saveTraining, LoadTraining = loadTraining, SetThinkView = setThinkView, Think = Think,
-    LoggedText = loggedText,
+    LoggedText = loggedText, Perf = Perf, PerfGovern = Perf.govern, PerfText = Perf.text,
     Diagnostics = diagnosticsText,
   }
 

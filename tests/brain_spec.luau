@@ -1516,13 +1516,21 @@ do
   b6.profiles["Stranger"].myHit = 6
   check("someone our punches land on: punch first", b6:_simulate(me(), b6._tgt, 0.1).name == "rush")
   -- the plan is used: against the turtle it opens with a guard break, not a punch
-  local b7 = Brain.new({ seed = 1607, kit = "StrongestHero", reactChance = 1, reactionTime = 0 })
+  local b7 = Brain.new({ seed = 1607, kit = "StrongestHero", reactChance = 1, reactionTime = 0, simAct = true })
   b7:update(snap(0, me(), { foe(1, 0, -9, { name = "Turtle2" }) }), 0.05)
   local p7 = b7.profiles["Turtle2"]
   p7.seen, p7.blocks, p7.myBlocked, p7.myHit, p7.swings = 60, 30, 25, 2, 3
   b7.lockUntil = 0
   local r7 = b7:update(snap(0.4, me(), { foe(1, 0, -3, { name = "Turtle2", look = { x = 0, z = 1 } }) }), 0.05)
-  check("the plan is acted on: guard break first", r7.state == "GUARDBREAK", r7.state .. " " .. r7.reason)
+  check("with simAct the plan is acted on: guard break first", r7.state == "GUARDBREAK", r7.state .. " " .. r7.reason)
+  -- by default the plan is only shown: it punches as usual
+  local b7b = Brain.new({ seed = 1607, kit = "StrongestHero", reactChance = 1, reactionTime = 0 })
+  b7b:update(snap(0, me(), { foe(1, 0, -9, { name = "Turtle3" }) }), 0.05)
+  local p7b = b7b.profiles["Turtle3"]
+  p7b.seen, p7b.blocks, p7b.myBlocked, p7b.myHit, p7b.swings = 60, 30, 25, 2, 3
+  b7b.lockUntil = 0
+  local r7b = b7b:update(snap(0.4, me(), { foe(1, 0, -3, { name = "Turtle3", look = { x = 0, z = 1 } }) }), 0.05)
+  check("by default the plan is shown, not acted on", r7b.state ~= "GUARDBREAK" and r7b.debug.plan ~= nil, r7b.state)
   check("the label shows the simulated plan", r7.debug and r7.debug.plan ~= nil and string.find(r7.debug.plan, "simulated", 1, true) ~= nil,
     r7.debug and r7.debug.plan)
 
@@ -1729,6 +1737,39 @@ do
   local w0 = small.net.w[1][1][1]
   small:importTraining(b:exportTraining())
   check("a saved network of another size is not forced into this one", small.net.w[1][1][1] == w0)
+end
+
+
+-- 50. answers to what beats its techniques (from the wiki research)
+do
+  -- a 4th punch that would miss is not thrown
+  local b = Brain.new({ seed = 2001, reactChance = 1, reactionTime = 0, useSkills = false, autoDash = false, useStyle = false })
+  for i = 0, 3 do b:update(snap(i * 0.05, me(), { foe(1, 0, -5 - i * 0.05, { vel = v(0, 0, -16), look = { x = 0, z = 1 } }) }), 0.05) end
+  b.combo, b.lastM1, b.lockUntil = 3, -0.2, 0      -- three thrown, the 4th is due
+  b.route = nil
+  local threw = false
+  for i = 5, 10 do
+    local r = b:update(snap(i * 0.05, me(), { foe(1, 0, -5.4 - (i - 5) * 0.8, { vel = v(0, 0, -16), look = { x = 0, z = 1 } }) }), 0.05)
+    if r.m1 then threw = true end
+  end
+  check("the 4th punch isn't thrown at someone slipping out of reach", not threw and (b.stats.fourthsHeld or 0) >= 1, tostring(b.stats.fourthsHeld))
+  -- no forward dash into a raised guard; a dash at an open target still happens
+  local function dashes(extra)
+    local bb = Brain.new({ seed = 2002, reactChance = 1, reactionTime = 0, useSkills = false })
+    for i = 0, 30 do
+      local r = bb:update(snap(i * 0.05, me(), { foe(1, 0, -14, extra) }), 0.05)
+      if r.dash == "front" then return true end
+    end
+    return false
+  end
+  check("no forward dash into a raised guard", dashes({ blocking = true, look = { x = 0, z = 1 } }) == false)
+  check("no forward dash into a ready counter", dashes({ kit = "HeroHunter", look = { x = 0, z = 1 } }) == false)
+  check("it still dashes at an open target", dashes({ look = { x = 0, z = 1 } }) == true)
+  -- a move a counter can't catch: the counter is kept
+  local b3 = Brain.new({ seed = 2003, kit = "HeroHunter", reactChance = 1, reactionTime = 0 })
+  local r3 = b3:update(snap(0.05, me(), { foe(1, 0, -4, { action = "skill", attacking = true, attackKind = "melee", attackRange = 8,
+    actionT = 0, actionSure = true, attackUncounterable = true, moveName = "Weboom", look = { x = 0, z = 1 } }) }), 0.05)
+  check("no counter thrown at a move it can't catch", r3.state ~= "COUNTER", r3.state)
 end
 
 print(string.format("brain spec: %d passed, %d failed", passed, failed))

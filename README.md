@@ -110,6 +110,33 @@ New combo steps in 2.5: the mini uppercut (the 4th M1 with jump held, which laun
 
 The combos are tested for being valid (every move exists, order is right) and for being played in order. Whether each one is a true combo in the live game depends on ping and timing, and I haven't been able to check that in TSB itself. **Combat → Character styles** switches back to the generic combos.
 
+## Speed on a phone, and what beats its techniques
+
+New in 3.3.
+
+**Speed governor.** The script measures the game's frame rate and how long it takes itself per frame, and moves between four load levels. The fighting logic is the same on every level; lower levels decide a little less often and learn a little less per frame.
+
+| Level | Decisions a second | Learning steps a frame | Notes |
+|---|---|---|---|
+| full | 60 | 2 | A PC starts here |
+| phone | 45 | 1 | A phone starts here |
+| light | 30 | 1 | Scans for effects 5 times a second |
+| minimum | 20 | 0 | Learning paused; it keeps what it knows |
+
+It steps down when the game drops under about 38 fps or the script takes more than about a sixth of a frame, and steps back up after 12 smooth seconds. **Main → Speed** shows the mode, the frame rate and the script's cost; **Automatic speed** and **Speed mode** let you take over. I couldn't test on a Galaxy A15 itself, so the thresholds are a starting point.
+
+**What beats its techniques**, from research on the TSB wiki, and the answers added:
+
+| Its technique | What beats it | What it does now |
+|---|---|---|
+| Punch string | A 4th punch that misses or lands on a guard stuns the one who threw it | With three thrown and the target slipping out of reach, it lets the string go |
+| Forward-dash opener | A guard stops it, a counter catches it | No dash opener into a raised guard, a counter stance or a ready counter |
+| Its counter | Some moves can't be countered: Crushing Pull, Windstorm Fury, Weboom, Collateral Ruin | It keeps its counter for something else |
+| Punching on | Moves with armor or invincibility (28 more names marked from the wiki) | It stops the string and guards, or stays out of reach, when it recognises the move |
+| Blocking | Unblockable moves, grabs, a downslam, hits from behind | Already handled: dashes out, reads the downslam, turns to the danger |
+
+Limits: armored and uncounterable moves are only acted on when the script recognises the move, by one of the animation ids it knows or by the animation's name. Most awakened moves have no known id. Burst isn't used: the game's Arsenal Update removed it for now.
+
 ## The phone-sized network
 
 New in 3.2. The network grew from 681 weights to 20,420, and gained the things a bigger model is good for, in a form a phone can run.
@@ -179,6 +206,8 @@ New in 3.0.
 | Let them swing, then punish | They swing first a lot, more so when its own counter is ready |
 
 The simulations use that player's profile: how often they guard, how often they swing first, how often they counter. The label shows the result, for example `900 simulated: break their guard`.
+
+**The plan is shown, not acted on (since 3.3).** I tested it: on the Hard arena, letting the plan change how the AI opens won 8 of 12, and the same build with the planner only watching won 12 of 12. The model of an exchange is too simple to beat the tested logic, so by default it now only informs the display. **Combat → Act on the simulated plan** turns it on if you want to try it.
 
 **Training.** One profile per player name:
 
@@ -430,13 +459,13 @@ Latest results, at 90 ms simulated ping:
 
 | Check | Result |
 |---|---|
-| Brain spec (Luau) | 551 passed, 0 failed |
-| Roblox run: normal start on PC | 155 passed, 0 failed |
-| Roblox run: phone, no WindUI, controls fighting back | 48 passed, 0 failed |
+| Brain spec (Luau) | 557 passed, 0 failed |
+| Roblox run: normal start on PC | 163 passed, 0 failed |
+| Roblox run: phone, no WindUI, controls fighting back | 49 passed, 0 failed |
 | Roblox run: start-up breaks halfway | 13 passed, 0 failed |
 | Real-game fight scenarios (9) | 62 passed, 0 failed |
 | Normal gauntlet, 12 seeds (the test requires all wins) | 12 of 12 won |
-| Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 9 of 12 won on this build (recent builds: 9 to 11) |
+| Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 12 of 12 won |
 | Brutal gauntlet (two bots attack at once, tougher bots) | 0 of 12 won |
 | Brain cost | about 0.45 ms per update in Fengari |
 | Prediction A/B at 150 ms ping, 16 seeds | Bullets hit 78% with prediction on vs 76% off; skills 50.5% vs 47.6% (measured on version 2.2) |
@@ -495,7 +524,7 @@ The breakdown of what hit the punch trap AI found two problems, both now fixed:
 
 Version 2.3 against the old movement and targeting settings (`standoff` on, `directClose` off, `stickyTarget` off), 30 fights: the new defaults won 17, the old settings 13.
 
-On Hard, recent versions win 9 to 11 of 12 (2.2 won 9). With 12 seeds, runs swing by about two wins, so that is not a clear gain. Brutal still beats it every time: two bots attacking at once is its weakest spot.
+On Hard, version 3.3 wins 12 of 12 (2.2 won 9; builds 3.0 to 3.2, which acted on the simulated plan, won 8 to 11). With 12 seeds, runs swing by about two wins, so that is not a clear gain. Brutal still beats it every time: two bots attacking at once is its weakest spot.
 
 The prediction gain is real but small, because the arena's bots move predictably. The arena is a test bed and not the real game: TSB's hitboxes, animation ids and timings differ, so tune the AnimDB and the cooldowns in `Brain.KITS` against the real game.
 

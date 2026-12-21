@@ -702,6 +702,30 @@ do
   check("the panel has the logged counter", api.Panel.buttons.Logged ~= nil and string.find(api.Panel.buttons.Logged.Text, "LOGGED", 1, true) ~= nil,
     api.Panel.buttons.Logged and api.Panel.buttons.Logged.Text)
   check("the counter text lists the phone-sized network", string.find(api.LoggedText(), "Neural network: 20420 weights", 1, true) ~= nil, api.LoggedText())
+  -- the speed governor: a struggling phone gets a lighter load, a smooth one gets it back
+  check("a PC starts on full speed", api.Perf.level == 0, api.Perf.level)
+  api.PerfGovern(24, 6)                       -- 24 fps, the script taking 6 ms a frame
+  check("low frame rate: it lightens its load", api.Perf.level == 1 and api.Settings.BrainHz == 45 and api.brain.cfg.netBudget == 1,
+    api.Perf.level)
+  RunFrames(200)
+  api.PerfGovern(22, 7)
+  RunFrames(200)
+  api.PerfGovern(20, 8)
+  check("still struggling: lighter again, step by step", api.Perf.level == 3 and api.Settings.BrainHz == 20, api.Perf.level)
+  check("at the minimum it stops learning but keeps what it knows", api.brain.cfg.learnLive == false and api.brain.net ~= nil)
+  for _ = 1, 4 do
+    api.PerfGovern(60, 0.3)
+    RunFrames(800)
+  end
+  api.PerfGovern(60, 0.3)
+  check("smooth again: it takes the load back", api.Perf.level < 3 and api.brain.cfg.learnLive == true, api.Perf.level)
+  api.Settings.AutoPerf = false
+  local lv = api.Perf.level
+  api.PerfGovern(10, 20)
+  check("automatic speed can be switched off", api.Perf.level == lv)
+  api.Settings.AutoPerf = true
+  check("the menu shows the speed mode", E["Speed mode"] ~= nil and E["Automatic speed"] ~= nil and string.find(api.PerfText(), "decisions a second", 1, true) ~= nil)
+  check("diagnostics show the speed", string.find(api.Diagnostics(), "speed: Mode:", 1, true) ~= nil)
   RunFrames(15)
   E["Live learning (neural network)"]:Set(false)
   check("live learning switches off from the menu", api.brain.cfg.learnLive == false)
