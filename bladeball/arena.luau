@@ -32,10 +32,21 @@ function Baseline:update(s)
   return false, {}
 end
 
+-- presses every single frame, all the time: what mashing alone can do up close
+local Masher = {}
+Masher.__index = Masher
+function Masher.new() return setmetatable({ stats = {} }, Masher) end
+function Masher:blocked() end
+function Masher:update() return true, {} end
+
 local function rules()
   local r = { window = R(0.28, 0.6), cooldown = R(0.8, 3), touch = R(3, 6), early = rnd() < 0.5, instant = rnd() < 0.35,
               curve = R(1.6, 5), curveGrow = R(0, 3), fps = ({ 30, 45, 60, 60 })[math.floor(R(1, 4.99))],
               owd = R(0.015, 0.09), jitter = R(0, 0.012), pingErr = R(-0.015, 0.02) }
+  r.batch = rnd() < 0.5
+  if ARENA_LIE then r.lie = ARENA_LIE end      -- the ball reports this share of its real speed
+  if ARENA_BATCH ~= nil then r.batch = ARENA_BATCH end
+  if ARENA_FPS then r.fps = ARENA_FPS end
   if ARENA_PING then r.owd = ARENA_PING / 2 end
   return r
 end
@@ -45,7 +56,7 @@ end
 -- n (players), stop (AI blocks to survive), aim (chance the ball is sent at the AI)
 local function match(opt)
   local ru = rules()
-  local ai = WHO == "ai" and Core.new(ARENA_CFG) or Baseline.new()
+  local ai = WHO == "ai" and Core.new(ARENA_CFG) or WHO == "mash" and Masher.new() or Baseline.new()
   local P = {}
   for i = 1, opt.n do
     local a = R(0, 6.283)
@@ -108,7 +119,7 @@ local function match(opt)
     end
     -- presses reaching the server
     while arrivals[1] and arrivals[1] <= t do
-      table.remove(arrivals, 1)
+      table.remove(arrivals, 1); res.arr = t
       if t > win and t >= cd then
         win, cd = t + ru.window, t + ru.window + ru.cooldown
         ball.pressOpen = true
@@ -130,7 +141,7 @@ local function match(opt)
       if ball.target == 1 then
         -- blocked on touch, or (the other possible rule) at once when close
         if t <= win and (touch or (ru.instant and eta < 0.2)) then
-          res.blocks = res.blocks + 1
+          res.blocks = res.blocks + 1; res.blockAt = t
           res.maxSpeed = math.max(res.maxSpeed, ball.speed)
           win, cd, ball.pressOpen = -9, -9, false
           notes[#notes + 1] = t + ru.owd
@@ -147,10 +158,13 @@ local function match(opt)
           local left = 0
           for _, p in ipairs(P) do if p.alive then left = left + 1 end end
           if left > 2 and ball.age < 2 * ru.owd + 1 / ru.fps + 0.01 then res.why = "gone before it could be seen (3+ players)" end
+          local trip = t - (res.blockAt or -9)
+          if trip < 1 / ru.fps then res.why = "out and back within one frame (no press fits)" end
+          res.trip = trip
           WHY = WHY or {}
           WHY[res.why] = (WHY[res.why] or 0) + 1
-          if ARENA_TRACE and (TRACED or 0) < ARENA_TRACE then TRACED = (TRACED or 0) + 1
-            print(string.format("# %s speed %d ping %d fps %d win %.2f cd %.1f touch %.1f early %s inst %s curve %.1f+%.1f age %.3f D0 %d press %.3f ago margin %.3f", res.why, ball.speed, ru.owd*2000, ru.fps, ru.window, ru.cooldown, ru.touch, tostring(ru.early), tostring(ru.instant), ru.curve, ru.curveGrow, ball.age, ball.D0, since, ai.margin or 0)) end
+          if ARENA_TRACE and res.why:sub(1,7) ~= "out and" and (TRACED or 0) < ARENA_TRACE then TRACED = (TRACED or 0) + 1
+            print(string.format("# %s speed %d ping %d fps %d win %.2f cd %.1f touch %.1f trip %.3f lastArr %.3f early %s inst %s curve %.1f+%.1f age %.3f D0 %d press %.3f ago margin %.3f", res.why, ball.speed, ru.owd*2000, ru.fps, ru.window, ru.cooldown, ru.touch, res.trip, t - (res.arr or -9), tostring(ru.early), tostring(ru.instant), ru.curve, ru.curveGrow, ball.age, ball.D0, since, ai.margin or 0)) end
           return res
         end
       else
@@ -175,7 +189,7 @@ local function match(opt)
     if #hist > 200 then table.move(hist, 81, #hist, 1); for i = #hist, #hist - 79, -1 do hist[i] = nil end end
     -- the AI's frame: what it sees is one trip old, and its press takes one more
     if t >= frameAt then
-      frameAt = t + (1 / ru.fps) * R(0.85, 1.2) + (rnd() < 0.01 and R(0.02, 0.06) or 0)
+      frameAt = t + (1 / ru.fps) * R(0.85, 1.2) + (rnd() < 0.6 / ru.fps and R(0.02, 0.06) or 0)
       while notes[1] and notes[1] <= t do table.remove(notes, 1); ai:blocked(t) end
       viewAt = math.max(viewAt, t - ru.owd - rnd() * ru.jitter)
       local s = nil
@@ -184,11 +198,16 @@ local function match(opt)
         local mine = s[8] == 1
         local n = 0
         for _, p in ipairs(P) do if p.alive then n = n + 1 end end
-        local press = ai:update({ t = t, dt = t - lastFrame, ping = math.max(2 * ru.owd + ru.pingErr + R(-0.004, 0.004), 0.005), alive = n,
+        local press, info = ai:update({ t = t, dt = t - lastFrame, ping = math.max(2 * ru.owd + ru.pingErr + R(-0.004, 0.004), 0.005), alive = n,
           me = { x = P[1].x, y = 3, z = P[1].z, vx = P[1].vx, vy = 0, vz = P[1].vz },
-          balls = { { id = 1, x = s[2], y = s[3], z = s[4], vx = s[5], vy = s[6], vz = s[7],
+          balls = { { id = 1, x = s[2], y = s[3], z = s[4], vx = s[5] * (ru.lie or 1), vy = s[6] * (ru.lie or 1), vz = s[7] * (ru.lie or 1),
             target = mine and "me" or ("p" .. s[8]), tx = s[9], ty = 3, tz = s[10], tvx = s[11], tvy = 0, tvz = s[12] } } })
         lastFrame = t
+        -- a burst: more presses later in the same frame. Whether the network
+        -- sends those one by one or all together isn't known: half and half
+        if press and info and info.burst and not ru.batch then
+          for _, part in ipairs({ 0.2, 0.4, 0.65 }) do arrivals[#arrivals + 1] = t + (part + R(-0.05, 0.05)) / ru.fps + ru.owd + rnd() * ru.jitter end
+        end
         if press then res.pressAt = t; arrivals[#arrivals + 1] = t + ru.owd + rnd() * ru.jitter; table.sort(arrivals) end
       end
     end
@@ -216,6 +235,18 @@ elseif MODE == "rally" then
     blocks = blocks + r.blocks; top = top + r.maxSpeed
   end
   print(string.format("rally 0 %d %d %d %d", won, N, blocks, math.floor(top)))
+elseif MODE:sub(1, 5) == "close" then
+  -- point blank: 10 to 25 studs apart at a fixed very high speed, 40 blocks in a row
+  for _, sp in ipairs({ 300, 600, 900, 1300, 2000 }) do
+    local won, ok, faced, cant = 0, 0, 0, 0
+    for _ = 1, N do
+      local r = match({ n = 2, speed = sp, grow = 0, cap = sp, dist = { 10, 25 }, skill = 1, stop = 40 })
+      if r.win then won = won + 1 end
+      if r.dead and r.why:sub(1, 7) == "out and" then cant = cant + 1 elseif r.dead then faced = faced + 1 end
+      ok = ok + r.blocks
+    end
+    print(string.format("close %d %d %d %d %d", sp, won, N, ok, cant))
+  end
 elseif MODE == "round" then
   -- eight players who miss sometimes, last one standing
   local won, dead, faced, blocks = 0, 0, 0, 0

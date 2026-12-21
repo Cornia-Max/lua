@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   BLADE BALL AUTO BLOCK
-  Version 1.0.0
+  Version 1.1.0
 ================================================================================
   It does one thing: it blocks. You walk, aim, jump and use abilities yourself.
 
@@ -18,6 +18,12 @@
       back. It works out when they will return it and presses for that. That
       is only done in a one on one or a rally with them, where it is coming
       to you; otherwise a wrong guess would waste the block.
+    * Up close at 900 studs a second and more, the ball goes out and back
+      within a frame or two. There it presses several times inside every
+      frame. When even that can't fit (the trip is under two frames) the panel
+      says how far to back up: distance is the only thing that helps then.
+    * It compares the speed the ball reports with how far it really moves,
+      and believes what it does.
     * It learns how early each player sends the ball back, and who keeps
       sending it to you.
 
@@ -33,7 +39,7 @@
 --@@CORE_BEGIN
 local Core = {}
 Core.__index = Core
-Core.VERSION = "1.0.0"
+Core.VERSION = "1.1.0"
 
 local sqrt, max, min, abs, exp = math.sqrt, math.max, math.min, math.abs, math.exp
 local HUGE = math.huge
@@ -48,9 +54,8 @@ Core.DEFAULTS = {
   horizon = 1.6,        -- seconds of flight looked at
   repress = 0.16,       -- a press that should have had an answer by now is tried again after this
   mash = 0.4,           -- a rally with less than this between two visits is blocked by pressing all the time
-  mashEvery = 0.012,
+  mashEvery = 0.003,    -- every frame, however fast the frames are
   earlyMax = 0.2,       -- people return early by at most this much
-  plan = 6,             -- visits of the ball looked ahead in a rally
   predictReturn = true,
   guessAlive = 2,       -- with this many players left, a return too fast to see is taken to be for you
   guessShare = 2,       -- or when this one has sent it to you more often than chance by this factor
@@ -111,12 +116,60 @@ function Core:flight(px, py, pz, vx, vy, vz, qx, qy, qz, wx, wy, wz, turn, accel
   return best
 end
 
+-- Points along the way a ball is about to take, for drawing it.
+function Core:path(b, me, count)
+  local m = self.balls[b.id]
+  local speed = sqrt(b.vx * b.vx + b.vy * b.vy + b.vz * b.vz)
+  local pts = {}
+  if not m or speed < 1 then return pts end
+  local px, py, pz, dx, dy, dz = b.x, b.y, b.z, b.vx / speed, b.vy / speed, b.vz / speed
+  local d0 = sqrt((me.x - px) ^ 2 + (me.y - py) ^ 2 + (me.z - pz) ^ 2)
+  local every, gone = max(d0, 1) * 1.15 / count, 0
+  for _ = 1, count * 8 do
+    local rx, ry, rz = me.x - px, me.y - py, me.z - pz
+    local d = sqrt(rx * rx + ry * ry + rz * rz)
+    if d < self.cfg.hitRadius or #pts >= count then break end
+    local h = every / 8
+    local k = 1 - exp(-m.turn / max(d, self.cfg.hitRadius) * h)
+    dx, dy, dz = dx + (rx / d - dx) * k, dy + (ry / d - dy) * k, dz + (rz / d - dz) * k
+    local n = max(sqrt(dx * dx + dy * dy + dz * dz), 1e-6)
+    dx, dy, dz = dx / n, dy / n, dz / n
+    px, py, pz, gone = px + dx * h, py + dy * h, pz + dz * h, gone + h
+    if gone >= every then gone = 0; pts[#pts + 1] = { px, py, pz } end
+  end
+  return pts
+end
+
 -- What a ball has been doing: its acceleration and how hard it turns.
 function Core:_track(b, tx, ty, tz, now)
   local m = self.balls[b.id]
   local speed = sqrt(b.vx * b.vx + b.vy * b.vy + b.vz * b.vz)
+  -- Is the speed it reports the speed it has? Compared with how far it has
+  -- really moved; when most looks disagree by a quarter or more, what it
+  -- really does is used.
+  if m and m.x and m.target == b.target and speed > 5 then
+    local dt = now - m.t
+    if dt > 0.004 and dt < 0.12 then
+      local moved = sqrt((b.x - m.x) ^ 2 + (b.y - m.y) ^ 2 + (b.z - m.z) ^ 2) / dt / speed
+      if moved > 0.1 and moved < 5 then
+        local q = m.ratios
+        q[#q + 1] = moved
+        if #q > 9 then table.remove(q, 1) end
+        if #q >= 5 then
+          local z = {}
+          for i = 1, #q do z[i] = q[i] end
+          table.sort(z)
+          local mid = z[math.ceil(#z / 2)]
+          m.scale = (mid < 0.75 or mid > 1.33) and mid or 1
+        end
+      end
+    end
+  end
+  if m and m.scale ~= 1 then
+    b.vx, b.vy, b.vz, speed = b.vx * m.scale, b.vy * m.scale, b.vz * m.scale, speed * m.scale
+  end
   if not m then
-    m = { t = now, speed = speed, accel = 0, turn = self.cfg.turn, turnN = 0, target = b.target, since = now, visit = b.target == "me" and 1 or 0, done = {}, early = 0.05 }
+    m = { t = now, speed = speed, accel = 0, turn = self.cfg.turn, turnN = 0, target = b.target, since = now, visit = b.target == "me" and 1 or 0, done = {}, early = 0.05, ratios = {}, scale = 1 }
     self.balls[b.id] = m
   end
   if m.target ~= b.target then
@@ -161,8 +214,10 @@ function Core:_track(b, tx, ty, tz, now)
       end
     end
     m.dx, m.dy, m.dz = dx, dy, dz
-    m.t, m.speed = now, speed
+    m.speed = speed
   end
+  m.t = max(m.t, now)
+  m.x, m.y, m.z = b.x, b.y, b.z
   m.seen = now
   return m, speed
 end
@@ -265,21 +320,21 @@ function Core:update(snap)
           -- can pass between two frames, so they can't be counted. Block is
           -- pressed all the time; each block that lands frees the next.
           if 2 * leg < cfg.mash then
+            -- out and back in under two frames: some returns will fit between
+            -- two presses whatever is done. Distance is the only cure.
+            if 2 * leg < 2 * self.dt then out.backUp = max(speed * (2 * self.dt - 2 * leg) * 0.5, 1) end
             local first = mine and base or m.eta + leg
             if first < out.tti then out.tti, out.speed, out.why = first, speed, "rally: too fast to count" end
             if first - (mine and 0 or short) <= lead and now - self.lastSent >= cfg.mashEvery then
-              press = true
+              press, out.burst = true, true
               self.lastSpeed, self.lastReturn = speed, true
               self.stats.mashed = (self.stats.mashed or 0) + 1
               out.why = "BLOCK (rally)"
             end
           end
-          local n, at = m.visit + 1, nil
-          if mine then at = base + 2 * leg else at = m.eta + leg end
-          for _ = 1, cfg.plan do
-            if at - short > lead then break end
-            visit(n, at, HUGE, short, "rally: reading the return")
-            n, at = n + 1, at + 2 * leg
+          if 2 * leg >= cfg.mash then
+            local n, at = m.visit + 1, mine and base + 2 * leg or m.eta + leg
+            if at - short <= lead then visit(n, at, HUGE, short, "rally: reading the return") end
           end
         end
       end
@@ -311,7 +366,7 @@ local function main()
   while not Me do task.wait(0.1); Me = Players.LocalPlayer end
 
   local core = Core.new()
-  local State = { on = true, method = "Auto", conns = {}, ids = setmetatable({}, { __mode = "k" }), nextId = 0, last = {},
+  local State = { on = true, showPath = true, method = "Auto", conns = {}, ids = setmetatable({}, { __mode = "k" }), nextId = 0, last = {},
                   pings = 0.08, pingAt = -10, balls = 0, inRound = false, answered = 0, lastPressAt = -10 }
   local METHODS = { "Auto", "Key", "Button", "Click" }
   local function track(c) State.conns[#State.conns + 1] = c; return c end
@@ -397,6 +452,19 @@ local function main()
     end)
     return e
   end
+  -- More presses later in the same frame, for rallies that go out and back
+  -- within a frame or two. The game runs its frame in stages; each stage that
+  -- fires sends one more. Only the button's own event is used for these: a key
+  -- is read once per frame.
+  local function burstPress()
+    if State.burst and os.clock() < State.burst and State.on then
+      local e = State.method ~= "Key" and State.method ~= "Click" and buttonEvent()
+      if e then pcall(function() e:Fire() end) end
+    end
+  end
+  for _, stage in ipairs({ "PreRender", "PreAnimation", "PreSimulation", "PostSimulation" }) do
+    pcall(function() track(RunService[stage]:Connect(burstPress)) end)
+  end
   local function pressBlock()
     local how = State.method
     if (how == "Auto" or how == "Key") and okV then
@@ -452,7 +520,49 @@ local function main()
     local press, info = core:update({ t = t, dt = dt, ping = readPing(t), alive = alive, balls = list,
       me = { x = p.X, y = p.Y, z = p.Z, vx = v.X, vy = v.Y, vz = v.Z } })
     State.last = info
+    State.burst = press and info.burst and t + math.max(0.05, (dt or 0) * 1.5) or (State.burst and t < State.burst and State.burst) or nil
+    if State.showPath then pcall(State.draw, list, p) end
     if press then State.lastPressAt = t; pressBlock() end
+  end
+
+  ------------------------------------------------------------------------------
+  -- THE PATH: where the ball is about to fly, as dots. Red when it is yours.
+  ------------------------------------------------------------------------------
+  local dots, drawnAt = {}, 0
+  local function clearPath()
+    for _, d in ipairs(dots) do pcall(function() d:Destroy() end) end
+    dots = {}
+  end
+  State.draw = function(list, p)
+    local t = os.clock()
+    if t - drawnAt < 0.04 then return end
+    drawnAt = t
+    local pts, mine = {}, false
+    for _, b in ipairs(list) do
+      if b.target == "me" or (#pts == 0 and b.tx) then
+        mine = b.target == "me"
+        pts = core:path(b, mine and { x = p.X, y = p.Y, z = p.Z } or { x = b.tx, y = b.ty, z = b.tz }, 12)
+        if mine then break end
+      end
+    end
+    for i = 1, 12 do
+      local d, q = dots[i], pts[i]
+      if q and not d then
+        d = Instance.new("Part")
+        d.Name, d.Shape, d.Size = "BladeBallAI_Path", Enum.PartType.Ball, Vector3.new(0.7, 0.7, 0.7)
+        d.Anchored, d.CanCollide, d.CanTouch, d.CanQuery, d.CastShadow = true, false, false, false, false
+        d.Material = Enum.Material.Neon
+        d.Parent = workspace.CurrentCamera
+        dots[i] = d
+      end
+      if d then
+        d.Transparency = q and 0.25 or 1
+        if q then
+          d.Position = Vector3.new(q[1], q[2], q[3])
+          d.Color = mine and Color3.fromRGB(255, 70, 70) or Color3.fromRGB(120, 200, 255)
+        end
+      end
+    end
   end
 
   ------------------------------------------------------------------------------
@@ -469,11 +579,13 @@ local function main()
     if not gui then return end
     ui.on.Text = State.on and "AUTO BLOCK: ON" or "AUTO BLOCK: OFF"
     ui.on.BackgroundColor3 = State.on and Color3.fromRGB(40, 150, 84) or Color3.fromRGB(165, 50, 56)
+    ui.path.Text = State.showPath and "BALL PATH: ON" or "BALL PATH: OFF"
     ui.method.Text = "PRESS WITH: " .. string.upper(State.method)
     local i = State.last
     local line = "Off. You block yourself."
     if State.on then
-      if State.balls == 0 then line = "No ball. Waiting."
+      if i.backUp then line = string.format("BACK UP %d studs: too close for your %d fps", math.ceil(i.backUp), math.floor(1 / math.max(core.dt or 0.016, 0.001) + 0.5))
+      elseif State.balls == 0 then line = "No ball. Waiting."
       elseif i.tti and i.tti < 5 then line = string.format("%s\n%d studs/s, %.2f s away", i.why or "", i.speed or 0, i.tti)
       else line = "Ball is on someone else" end
     end
@@ -481,7 +593,13 @@ local function main()
       math.floor(State.pings * 1000 + 0.5), math.floor((core.cfg.margin - Core.DEFAULTS.margin) * 1000 + 0.5),
       core.stats.presses, core.stats.blocks, core.stats.fastest)
   end
-  local function setOn(v) State.on = v and true or false; core:reset(); refresh() end
+  local function setOn(v)
+    State.on = v and true or false
+    State.burst = nil
+    core:reset()
+    if not State.on then clearPath() end
+    refresh()
+  end
   local function setTiming(d) core.cfg.margin = clamp(core.cfg.margin + d, 0.05, 0.35); refresh() end
 
   local function build()
@@ -493,7 +611,7 @@ local function main()
     if not ok or not gui.Parent then gui.Parent = Me:WaitForChild("PlayerGui") end
     local dark, bar, btn = Color3.fromRGB(18, 20, 28), Color3.fromRGB(32, 36, 50), Color3.fromRGB(52, 58, 80)
     local white = Color3.fromRGB(235, 237, 245)
-    local f = mk("Frame", { Name = "Panel", Size = UDim2.fromOffset(200, 196), Position = UDim2.new(0, 12, 0, 90),
+    local f = mk("Frame", { Name = "Panel", Size = UDim2.fromOffset(200, 228), Position = UDim2.new(0, 12, 0, 90),
       BackgroundColor3 = dark, BackgroundTransparency = 0.1, BorderSizePixel = 0, Active = true }, gui)
     mk("UICorner", { CornerRadius = UDim.new(0, 10) }, f)
     local title = mk("TextButton", { Name = "Title", Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = bar, BorderSizePixel = 0,
@@ -519,14 +637,19 @@ local function main()
       State.method = METHODS[n % #METHODS + 1]
       refresh()
     end)
-    ui.status = mk("TextLabel", { Name = "Status", Size = UDim2.new(1, -16, 0, 64), Position = UDim2.fromOffset(8, 102), BackgroundTransparency = 1,
+    ui.path = button("Path", 8, 102, 184, function()
+      State.showPath = not State.showPath
+      if not State.showPath then clearPath() end
+      refresh()
+    end)
+    ui.status = mk("TextLabel", { Name = "Status", Size = UDim2.new(1, -16, 0, 64), Position = UDim2.fromOffset(8, 134), BackgroundTransparency = 1,
       Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = Color3.fromRGB(190, 195, 210), TextWrapped = true, Text = "",
       TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top }, body)
     local folded = false
     track(fold.Activated:Connect(function()
       folded = not folded
       body.Visible = not folded
-      f.Size = UDim2.fromOffset(200, folded and 28 or 196)
+      f.Size = UDim2.fromOffset(200, folded and 28 or 228)
       fold.Text = folded and "+" or "-"
     end))
     local drag, from, start = false, nil, nil
@@ -560,6 +683,7 @@ local function main()
     Destroy = function()
       State.on = false
       for _, c in ipairs(State.conns) do pcall(function() c:Disconnect() end) end
+      clearPath()
       if gui then pcall(function() gui:Destroy() end) end
       gui = nil
       env.BladeBallAI = nil

@@ -682,4 +682,6 @@ The panel has **AUTO BLOCK** (also the `P` key), **EARLIER / LATER** (moves the 
 
 Most lost eight-player rounds end on a ball whose whole flight was shorter than the ping, from someone who could have sent it to anyone. No reaction covers that.
 
+Version 1.1.0 adds several presses inside a frame for point-blank rallies, a check of the reported ball speed, a warning when you are too close for your frame rate, and the drawn ball path. Point blank (10 to 25 studs) at 900 studs/s it wins 40 in a row 46% of the time against 25% before; the table above was measured on 1.0.0.
+
 None of this has been run in the live game.
