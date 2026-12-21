@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   UNDYING HERO AI  ::  an AI that plays The Strongest Battlegrounds
-  Version 3.5.5-exp   (single-file build)
+  Version 3.5.6-exp   (single-file build)
 ================================================================================
 
   WHAT THIS IS
@@ -105,6 +105,15 @@
       walls and rocks. It walks round one that is in its way, and the
       thinking view draws them (grey), the effects on the ground (purple)
       and what each player is doing, who they play and how high they are.
+    * REWARDS (3.5.6). Damage it deals adds to its reward, point for
+      point; health it loses takes from it. A win adds 25, a loss takes 25.
+      The total is on the label and saved. Every choice is judged by what
+      it earned or cost: a move by whether it landed, an answer to their
+      attack (dodge, guard, counter) by the health it cost in the moment
+      after, a dash in by whether it was hit on the way. Against each
+      player, the answer that keeps costing health gives way to the one
+      that doesn't, and three dashes in that cost health make it walk in
+      for a while.
     * IT LEARNS WHAT HITS IT (3.5.5). Every time its health drops, the
       animation the attacker started just before is written down under its
       id: how far away they were, how long it took to land, how much it
@@ -533,7 +542,7 @@ local Brain = (function()
 --@@BRAIN_BEGIN
 local Brain = {}
 Brain.__index = Brain
-Brain.VERSION = "3.5.5-exp"
+Brain.VERSION = "3.5.6-exp"
 
 local sqrt, abs, floor, exp, log = math.sqrt, math.abs, math.floor, math.exp, math.log
 local cos, sin = math.cos, math.sin
@@ -1851,6 +1860,8 @@ Brain.DEFAULTS = {
   counterRead = true,      -- while guarding their string: the counter goes out just before their next punch is due
   counterBan = 30,         -- seconds without countering a player who punished our counter
   comboBreak = true,       -- being comboed: an opening (they left the ground, or paused) is taken to counter or dash out
+  rewards = true,          -- damage dealt adds to the reward, health lost takes from it; what costs health is done less
+  winReward = 25, lossPenalty = 25,   -- a win adds this much, a loss takes this much
   learnAttacks = true,     -- an animation that was followed by us losing health is remembered as an attack (how far, how fast, through a guard or not)
   readLeaps = true,        -- someone in the air and coming at us is doing a leaping move (a slam, a dive, a jumping grab)
   guardWalk = false,       -- walk in behind the guard against someone who has dashed in before (off: it guarded far too much)
@@ -1979,6 +1990,8 @@ function Brain:reset()
   self.routeFail = self.routeFail or {}     -- combos that failed on each opponent, and when
   self.moveBook = self.moveBook or {}       -- per opponent, per move: thrown and landed (kept across resets, saved)
   self.atkBook = self.atkBook or {}         -- animations that have hit us: what each one does (kept across resets, saved)
+  self.rewards = self.rewards or { n = 0, got = 0, hit = 0, win = 0, hurt = 0, loss = 0, dealt = 0, lost = 0 }   -- (saved)
+  self.defBook = self.defBook or {}         -- per player, per answer (dodge, block, counter): tried, and came out unhurt (saved)
   self.profiles = self.profiles or {}       -- what is known about each player (kept across resets, saved by the host)
   -- the attack predictor: will this player start an attack in the next 0.4 s?
   -- Inputs: the last netHistory looks at the player (their recent behaviour,
@@ -2154,6 +2167,7 @@ function Brain:exportTraining()
     end
   end
   return { v = 2, profiles = self.profiles, routeBook = self.routeBook, moveBook = self.moveBook, atkBook = self.atkBook,
+           rewards = self.rewards, defBook = self.defBook,
            net = { sizes = self.net.sizes, w = w, b = bb, steps = self.net.steps,
                    acc = self.netAcc, samples = self.netSamples } }
 end
@@ -2177,6 +2191,25 @@ function Brain:importTraining(t)
           if okE then mine.emb = e end
         end
         n = n + 1
+      end
+    end
+  end
+  if type(t.rewards) == "table" then
+    for _, k in ipairs({ "n", "hit", "win", "hurt", "loss", "dealt", "lost" }) do
+      if fin(t.rewards[k]) and t.rewards[k] >= 0 then self.rewards[k] = t.rewards[k] end
+    end
+    if fin(t.rewards.got) then self.rewards.got = t.rewards.got end      -- (the total can be below zero)
+  end
+  if type(t.defBook) == "table" then
+    for key, book in pairs(t.defBook) do
+      if type(key) == "string" and type(book) == "table" then
+        local mine = self.defBook[key] or {}
+        self.defBook[key] = mine
+        for kind, e in pairs(book) do
+          if type(kind) == "string" and type(e) == "table" and fin(e.n) and fin(e.ok) and e.n >= 0 and e.ok >= 0 then
+            mine[kind] = { n = e.n, ok = math.min(e.ok, e.n), cost = fin(e.cost) and clamp(e.cost, 0, 100) or 0 }
+          end
+        end
       end
     end
   end
@@ -2341,7 +2374,68 @@ function Brain:learned()
              local n = 0
              for _ in pairs(self.atkBook) do n = n + 1 end
              return n
-           end)(), hitsTaken = self.stats.hitsTaken or 0 }
+           end)(), hitsTaken = self.stats.hitsTaken or 0, rewards = self.rewards }
+end
+
+-- REWARDS. Damage it deals adds to its reward, point for point. Health it
+-- loses takes from it, point for point. A win adds winReward, a loss takes
+-- lossPenalty. The total is shown and saved, and every choice is judged by
+-- what it earned or cost afterwards:
+--   * a move thrown at a player: did it land (_noteMove)
+--   * an answer to their attack (dodge, guard, counter): the health it cost
+--     us in the 0.8 s after (_defOpen / _defWorth). Against each player the
+--     answer that keeps costing health gives way to the one that doesn't.
+--   * a forward dash in: three in a row that cost health, and it stops
+--     opening with the dash against that player for a while.
+function Brain:_reward(what, r)
+  local R = self.rewards
+  R.n = R.n + 1
+  R.got = R.got + r
+  R[what] = (R[what] or 0) + 1
+  if what == "hit" then R.dealt = (R.dealt or 0) + r
+  elseif what == "hurt" then R.lost = (R.lost or 0) - r end
+  self.trainingDirty = true
+  -- (a win or a loss is saved at once; everything else waits for the next timed save)
+  if what == "win" or what == "loss" then self.trainingUrgent = true end
+end
+
+-- an answer to their attack is on its way: what it cost is read 0.8 s later
+function Brain:_defOpen(src, kind, now, me)
+  if not self.cfg.rewards or not src or me.hp == nil then return end
+  self:_defClose(now, me)
+  self.defTry = { key = tostring(src.class or src.name or src.id), kind = kind, t = now, hp = me.hp }
+end
+function Brain:_defClose(now, me)
+  local d = self.defTry
+  if not d then return end
+  self.defTry = nil
+  local book = self.defBook[d.key]
+  if not book then
+    book = {}
+    self.defBook[d.key] = book
+  end
+  local e = book[d.kind]
+  if not e then
+    e = { n = 0, ok = 0, cost = 0 }
+    book[d.kind] = e
+  end
+  local lost = 0
+  if me.hp ~= nil and me.hp < d.hp then lost = d.hp - me.hp end
+  e.n = e.n + 1
+  if lost < 0.5 then e.ok = e.ok + 1 end
+  e.cost = (e.cost or 0) + (lost - (e.cost or 0)) / math.min(e.n, 6)     -- health lost per use, lately
+  if e.n > 12 then e.n, e.ok = e.n * 0.75, e.ok * 0.75 end              -- old tries fade
+  self.trainingDirty = true
+end
+-- what an answer has been worth against this player: 1 when it costs
+-- nothing, down to 0 when it costs 12 health or more each time (1 until it
+-- has been tried twice)
+function Brain:_defWorth(src, kind)
+  if not self.cfg.rewards or not src then return 1 end
+  local book = self.defBook[tostring(src.class or src.name or src.id)]
+  local e = book and book[kind]
+  if not e or e.n < 2 then return 1 end
+  return 1 - clamp((e.cost or 0) / 12, 0, 1)
 end
 
 -- THE ATTACKS THAT HIT US. Every time our health drops, the animation the
@@ -2988,6 +3082,7 @@ function Brain:_judgeHit(o, m, now, lat)
     -- their health dropped: the oldest punch in the air takes the credit, a
     -- later one needs a further drop of its own
     a.judged, a.hit = true, true
+    self:_reward("hit", clamp(a.hp - o.hp, 0, 100))      -- the damage it did is the reward
     if b then b.hp = o.hp end
     m.noDmg, m.dry = 0, 0
     m.hitByMeT = now
@@ -3352,6 +3447,7 @@ function Brain:_perceive(snap, me, now)
           local wp = self:_profile(o.name or o.class or o.id)
           wp.iBeat = wp.iBeat + 1
           wp.caution = clamp(wp.caution - 0.1, 0, 1)
+          self:_reward("win", self.cfg.winReward or 25)
           self.trainingDirty = true
         end
         self.dead[o.id] = now
@@ -3458,6 +3554,7 @@ function Brain:_trackDamage(me, foes, now)
       if o._d < 14 and o.attacking and o._facing > 0.2 then culprit = o; break end
     end
     self.hitMeT = now
+    self:_reward("hurt", -clamp(loss, 0, 100))            -- health lost comes off the reward
     -- whoever started an animation most recently (and not a flinch from a
     -- hit of ours) is the one that did it: that animation is an attack
     if self.cfg.learnAttacks then
@@ -4894,11 +4991,15 @@ function Brain:_defend(it, me, foes, threat, free, now, lat)
   -- in hand: step out of it instead of standing in it. It hits air, they are
   -- stuck in its end lag, and the forward dash back in lands first. The rest
   -- of a string (and no side dash) gets the counter or the guard below.
+  -- (which of the two against this player: the one that has kept us unhurt.
+  -- The dodge goes first unless the guard's record against them is clearly better.)
   if cfg.dodgeFirst and threat.kind == "melee" and rsrc and rsrc._ux and not self.blocking
-     and cfg.autoDash and free and self:_isReady("side", me) then
+     and cfg.autoDash and free and self:_isReady("side", me)
+     and self:_defWorth(rsrc, "dodge") + 0.2 >= self:_defWorth(rsrc, "block") then
     local sw = rsrc._m and rsrc._m.swing
     if sw == nil or sw.n == nil or sw.n <= 1 or self.hurt then
       local dd = self:_sideFor(it, me, rsrc)
+      self:_defOpen(rsrc, "dodge", now, me)
       self:_dash(it, dd, "side", cfg.sideDashCooldown)
       self.route = nil
       self.stats.swingDodges = (self.stats.swingDodges or 0) + 1
@@ -4943,6 +5044,7 @@ function Brain:_defend(it, me, foes, threat, free, now, lat)
   if cSlot and self:_useSkill(it, me, cSlot, me.awakened and kit.awakened or kit.moves, nil, nil, "counter", true) then
     self.stats.counter = self.stats.counter + 1
     if csrc then self.ctrTry = { id = csrc.id, t = now, hp = csrc.hp, myHp = me.hp } end
+    self:_defOpen(csrc, "counter", now, me)
     self.blocking = false
     self:_setState(it, "COUNTER", cMove.name .. " vs " .. tostring(threat.src and threat.src.name or "attack"))
     return true
@@ -4999,12 +5101,23 @@ function Brain:_defend(it, me, foes, threat, free, now, lat)
         end
       end
     end
+    -- the guard has kept earning 0 against this player and a dodge hasn't: dodge
+    if cfg.rewards and not self.blocking and free and cfg.autoDash and threat.kind == "melee" and csrc and csrc._ux
+       and self:_isReady("side", me) and self:_defWorth(csrc, "block") + 0.2 < self:_defWorth(csrc, "dodge") then
+      self:_defOpen(csrc, "dodge", now, me)
+      self:_dash(it, self:_sideFor(it, me, csrc), "side", cfg.sideDashCooldown)
+      self.route = nil
+      self.stats.swingDodges = (self.stats.swingDodges or 0) + 1
+      self:_setState(it, "EVADE", "the guard hasn't held against them: side dash")
+      return true
+    end
     it.block = true
     faceDanger(it, me, threat)
     if not self.blocking then
       self.blocking = true
       self.blockStart = now
       self.stats.block = self.stats.block + 1
+      self:_defOpen(threat.src, "block", now, me)
     end
     self.blockUntil = now + 0.22
     self.route = nil
@@ -5331,6 +5444,7 @@ function Brain:_approach(it, me, tgt, free, now, lat, moves, tactic)
   local opening = tgt.recovering or tgt.stunned or tgt._whiffAge ~= nil or (tgt._facing or 0) < 0.2
   local wary = hurt and not opening and not impatient
   if cfg.dashFirst and free and cfg.autoDash and not wary and d >= (cfg.dashMin or 7) and d <= (cfg.dashMax or 18)
+     and now >= (tgt._m.noDashInUntil or -100)
      and not tgt.ragdolled and not (cfg.safeDashIn and (tgt.blocking or tgt.countering))
      and self:_isReady("front", me) then
     local px, pz = self:_predict(tgt, tgt._m, lat + 0.15)
@@ -5341,6 +5455,7 @@ function Brain:_approach(it, me, tgt, free, now, lat, moves, tactic)
     if cfg.curveDash and d >= 11 then it.dashCurve = self.strafeSign end
     self.dashIn = { id = tgt.id, t = now }
     self.stats.dashIns = (self.stats.dashIns or 0) + 1
+    if cfg.rewards and me.hp ~= nil then self.dashTry = { id = tgt.id, t = now, hp = me.hp } end
     -- the dash's own hit gets a verdict like any punch
     self:_newTry({ id = tgt.id, t = now, d = math.min(d, self.kit.m1Range), wind = d / 55 + 0.15, hp = tgt.hp,
                    skill = true, kind = "dash", stunT = Brain.TIMING.dashStun })
@@ -6256,6 +6371,7 @@ function Brain:update(snap, dt)
           killer.prof.caution = clamp(killer.prof.caution + 0.25, 0, 1)
           self.stats.lossesLearned = (self.stats.lossesLearned or 0) + 1
         end
+        self:_reward("loss", -(self.cfg.lossPenalty or 25))
         self.trainingDirty = true
       end
       self.wasDead = true
@@ -6333,6 +6449,27 @@ function Brain:update(snap, dt)
   self._me = me
   self:_learnLive(foes, now)
   self:_trackDamage(me, foes, now)
+  -- how the last answer to their attack went (0.8 s on: the health it cost)
+  if self.defTry and now - self.defTry.t > 0.8 then self:_defClose(now, me) end
+  -- how the last forward dash in went: hit on the way = 0
+  local dt2 = self.dashTry
+  if dt2 and now - dt2.t > 1.0 then
+    self.dashTry = nil
+    local who = nil
+    for i = 1, #foes do
+      if foes[i].id == dt2.id then who = foes[i] end
+    end
+    if who and who._m and me.hp ~= nil then
+      local mm = who._m
+      if me.hp < dt2.hp - 0.5 then mm.dashBad = (mm.dashBad or 0) + 1 else mm.dashBad = 0 end
+      if (mm.dashBad or 0) >= 3 then
+        mm.dashBad = 0
+        mm.noDashInUntil = now + 20
+        self.stats.dashInsDropped = (self.stats.dashInsDropped or 0) + 1
+        self:_log("dash", "three dashes in at " .. tostring(who.name) .. " got us hit: walking in for a while")
+      end
+    end
+  end
   -- how our last counter went: it landed (their health dropped), or it was
   -- baited and punished (ours did, theirs didn't). A player who punished it
   -- isn't countered again for a while: that is them knowing our counter.
@@ -6779,6 +6916,12 @@ function Brain:_finish(it, me, foes, tgt, snap, now)
     if now - last < 1.5 then
       if last == hitT then dbg.lastHit = "landed" elseif last == missT then dbg.lastHit = "missed" else dbg.lastHit = "no damage (guard?)" end
     end
+  end
+  local R = self.rewards
+  if R and R.n > 0 then
+    local total = floor(R.got + 0.5)
+    dbg.reward = (total >= 0 and "+" or "") .. total .. " (dealt " .. floor((R.dealt or 0) + 0.5) .. ", lost "
+                 .. floor((R.lost or 0) + 0.5) .. ", " .. floor(R.win + 0.5) .. " wins, " .. floor(R.loss + 0.5) .. " losses)"
   end
   local hb = self.lastHitBy
   if hb and now - hb.t < 3 then
@@ -8522,6 +8665,23 @@ local function main()
       add("  " .. key .. ": " .. table.concat(parts, ", "))
     end
     add("")
+    add("REWARDS (damage dealt adds, health lost takes away; a win +25, a loss -25)")
+    local R = brain.rewards or { n = 0, got = 0 }
+    add(string.format("  total %+d: damage dealt %d in %d hits, health lost %d in %d hits, %d wins, %d losses",
+      math.floor((R.got or 0) + 0.5), math.floor((R.dealt or 0) + 0.5), R.hit or 0, math.floor((R.lost or 0) + 0.5), R.hurt or 0,
+      R.win or 0, R.loss or 0))
+    local dkeys = {}
+    for key in pairs(brain.defBook or {}) do dkeys[#dkeys + 1] = key end
+    table.sort(dkeys)
+    for _, key in ipairs(dkeys) do
+      local parts = {}
+      for kind, e in pairs(brain.defBook[key]) do
+        parts[#parts + 1] = string.format("%s unhurt %.0f of %.0f (costs %.1f health a time)", kind, e.ok or 0, e.n or 0, e.cost or 0)
+      end
+      table.sort(parts)
+      add("  answers to " .. key .. ": " .. table.concat(parts, ", "))
+    end
+    add("")
     add("ATTACKS THAT HAVE HIT IT (by animation id: learned from being hit)")
     local ids = {}
     for id in pairs(brain.atkBook or {}) do ids[#ids + 1] = id end
@@ -8566,6 +8726,7 @@ local function main()
     if ok then
       State.trainingSavedAt = now()
       brain.trainingDirty = false
+      brain.trainingUrgent = false
       Training.saveText(false)
     end
     return ok
@@ -8804,6 +8965,9 @@ local function main()
       "Players in its training: " .. tostring(lg.players) .. "   losses it learned from: " .. tostring(lg.losses),
       "Exchanges simulated: " .. tostring(lg.sims),
       "Hits it has taken this run: " .. tostring(lg.hitsTaken) .. "   attacks learned from being hit: " .. tostring(lg.attacks),
+      string.format("Reward: %+d (damage dealt %d, health lost %d, %d wins, %d losses)",
+        math.floor((lg.rewards.got or 0) + 0.5), math.floor((lg.rewards.dealt or 0) + 0.5), math.floor((lg.rewards.lost or 0) + 0.5),
+        lg.rewards.win or 0, lg.rewards.loss or 0),
       string.format("Neural network: %d weights, %d samples, %d learning steps, right %d%% of the time",
         lg.weights, lg.samples, lg.steps, math.floor(lg.acc * 100 + 0.5)),
       "Live learning is " .. (brain.cfg.learnLive and "ON" or (Perf.userLearn and "PAUSED (minimum speed mode)" or "OFF")),
@@ -9677,6 +9841,7 @@ local function main()
       if dbg and dbg.sees and dbg.sees ~= "-" then txt = txt .. "\nsees: " .. tostring(dbg.sees) end
       if dbg and dbg.lastHit then txt = txt .. "\nlast punch: " .. tostring(dbg.lastHit) end
       if dbg and dbg.hitBy then txt = txt .. "\nhit by " .. tostring(dbg.hitBy) end
+      if dbg and dbg.reward then txt = txt .. "\nreward " .. tostring(dbg.reward) end
       if dbg and dbg.thinks then txt = txt .. "\nthinks: " .. tostring(dbg.thinks) end
       if dbg and (dbg.around or 0) > 1 then
         txt = txt .. "\n" .. tostring(dbg.around) .. " around"
@@ -9695,11 +9860,13 @@ local function main()
     if not char then return end
     local stepClock = os.clock()
     if type(dt) == "number" and dt > 0 then State.fpsEma = (State.fpsEma or 60) + (1 / dt - (State.fpsEma or 60)) * 0.05 end
-    -- training: saved after a win or a loss, and every 30 s while fighting.
-    -- A save that failed (no file access, a full disk) waits 30 s too: it
-    -- used to be tried again every frame, the whole network written out each time.
+    -- training: saved at once after a win or a loss, otherwise at most every
+    -- 20 s when something was learned (every hit teaches it something now,
+    -- and a save writes the whole network out), and every 30 s regardless.
+    -- A save that failed (no file access, a full disk) waits 30 s too.
     local clock = now()
-    if (brain.trainingDirty and clock >= (State.trainingRetryAt or -10)) or clock - (State.trainingSavedAt or -10) > 30 then
+    local since = clock - (State.trainingSavedAt or -10)
+    if (brain.trainingDirty and clock >= (State.trainingRetryAt or -10) and (brain.trainingUrgent or since > 20)) or since > 30 then
       State.trainingSavedAt = clock
       local okSave, saved = pcall(saveTraining)
       if not (okSave and saved) then State.trainingRetryAt = clock + 30 end

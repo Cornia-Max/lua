@@ -2430,5 +2430,75 @@ do
   check("the count of learned attacks is reported", b:learned().attacks == 1 and b:learned().hitsTaken == 1)
 end
 
+-- 66. 3.5.6: rewards. Damage dealt adds, health lost takes away
+do
+  local b = quick({ autoDash = false, useSkills = false })
+  local hp, counted = 100, -1
+  for i = 0, 40 do
+    local t = i * 0.05
+    if t - b.lastM1 >= 0.15 and counted ~= b.lastM1 and b.lastM1 > -50 then hp = hp - 3; counted = b.lastM1 end
+    b:update(snap(t, me(), { foe(1, 0, -4, { hp = hp, look = { x = 0, z = 1 } }) }, { guessing = true }), 0.05)
+  end
+  local R = b.rewards
+  check("damage it deals is its reward, point for point", R.dealt > 0 and math.abs(R.got - R.dealt) < 0.01 and R.hit >= 2,
+    tostring(R.got) .. " / " .. tostring(R.dealt))
+  local before = R.got
+  b:update(snap(2.1, me({ hp = 88 }), { foe(1, 0, -4, { hp = hp, look = { x = 0, z = 1 } }) }, { guessing = true }), 0.05)
+  check("health it loses comes off the reward", math.abs((before - b.rewards.got) - 12) < 0.01 and b.rewards.lost == 12, b.rewards.got - before)
+  local it = b:update(snap(2.15, me({ hp = 88 }), { foe(1, 0, -4, { hp = hp, look = { x = 0, z = 1 } }) }, { guessing = true }), 0.05)
+  check("the label shows the reward", it.debug.reward ~= nil and string.find(it.debug.reward, "lost 12", 1, true) ~= nil, it.debug.reward)
+  -- a win adds, a loss takes
+  local w = quick()
+  w:update(snap(0, me(), { foe(1, 0, -4) }), 0.05)
+  w:update(snap(0.05, me(), { foe(1, 0, -4, { dead = true, hp = 0 }) }), 0.05)
+  check("a win adds 25", w.rewards.win == 1 and w.rewards.got == 25, w.rewards.got)
+  local dead = me()
+  dead.dead = true
+  w:update(snap(0.1, dead, {}), 0.05)
+  check("a loss takes 25", w.rewards.loss == 1 and w.rewards.got == 0, w.rewards.got)
+  -- the answer that keeps costing health gives way to the other one
+  local d = quick({ autoCounter = false })
+  local who = foe(1, 0, -4, { name = "Bully", class = "player:Bully" })   -- (records are kept per player)
+  check("an answer never tried is worth 1", d:_defWorth(who, "dodge") == 1)
+  for i = 1, 3 do
+    d:_defOpen(who, "dodge", i, me({ hp = 100 }))
+    d:_defClose(i + 0.8, me({ hp = 86 }))           -- each dodge cost 14 health
+  end
+  check("a dodge that keeps costing health is worth little", d:_defWorth(who, "dodge") < 0.2, d:_defWorth(who, "dodge"))
+  d.ready.front = 99
+  d:update(snap(10, me(), { foe(1, 0, -40, { name = "Bully", class = "player:Bully" }) }), 0.05)
+  local itd = d:update(snap(10.05, me(), { foe(1, 0, -4, swing(10.04, { name = "Bully", class = "player:Bully" })) }), 0.05)
+  check("so against that player it guards instead of dodging", itd.block == true and itd.dash == nil, itd.state .. " " .. tostring(itd.dash))
+  -- someone else is still dodged
+  local d2 = quick({ autoCounter = false })
+  d2:importTraining(d:exportTraining())
+  d2.ready.front = 99
+  d2:update(snap(0, me(), { foe(2, 0, -40, { name = "Other", class = "player:Other" }) }), 0.05)
+  local ito = d2:update(snap(0.05, me(), { foe(2, 0, -4, swing(0.04, { name = "Other", class = "player:Other" })) }), 0.05)
+  check("and still dodges a player it has no bad record against", ito.dash == "left" or ito.dash == "right", tostring(ito.dash) .. " " .. ito.state)
+  -- three dashes in that cost health: it walks in for a while
+  local e = quick()
+  e:update(snap(0, me(), { foe(1, 0, -40) }), 0.05)
+  for i = 1, 3 do
+    local t0 = i * 6
+    e.ready.front, e.lockUntil = 0, 0
+    local r = e:update(snap(t0, me({ hp = 100 - (i - 1) * 10 }), { foe(1, 0, -12, { look = { x = 0, z = 1 } }) }), 0.05)
+    e:update(snap(t0 + 0.5, me({ hp = 100 - i * 10 }), { foe(1, 0, -12, { look = { x = 0, z = 1 } }) }), 0.05)
+    e:update(snap(t0 + 1.2, me({ hp = 100 - i * 10 }), { foe(1, 0, -12, { look = { x = 0, z = 1 } }) }), 0.05)
+  end
+  check("three dashes in that cost health are remembered", (e.stats.dashInsDropped or 0) == 1 and (e.mem[1].noDashInUntil or 0) > 20,
+    tostring(e.stats.dashInsDropped))
+  e.ready.front, e.lockUntil = 0, 0
+  local r4 = e:update(snap(22, me({ hp = 70 }), { foe(1, 0, -16, { look = { x = 0, z = 1 } }) }), 0.05)
+  check("it walks in instead of dashing for a while", r4.dash ~= "front", tostring(r4.dash))
+  -- saved and loaded
+  local f = quick()
+  f:importTraining(b:exportTraining())
+  check("the reward is saved and loaded", math.abs(f.rewards.got - b.rewards.got) < 0.01 and f.rewards.lost == 12)
+  local g = quick()
+  g:importTraining(d:exportTraining())
+  check("the record of each answer is saved and loaded", g:_defWorth(who, "dodge") < 0.2)
+end
+
 print(string.format("brain spec: %d passed, %d failed", passed, failed))
 if failed > 0 then error("brain spec failed") end

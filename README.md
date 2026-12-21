@@ -131,6 +131,16 @@ Version 3.5 came out of two things: a code review of the whole script, which con
 
 **What stands around (3.5.3).** Sixteen rays, twice a second, find trees, walls and rocks. It walks round one that is in its way. The thinking view draws them in grey, the effects on the ground in purple, and for each player what they are doing, who they play and how high they are.
 
+**Rewards (3.5.6).** Damage it deals adds to its reward, point for point. Health it loses takes from it. A win adds 25 and a loss takes 25. The total is on the label and is saved.
+
+Every choice is then judged by what it earned or cost:
+
+- a move, by whether it landed
+- an answer to their attack (dodge, guard or counter), by the health it cost in the moment after
+- a dash in, by whether it was hit on the way
+
+Against each player, the answer that keeps costing health gives way to the one that does not. Three dashes in a row that cost health make it walk in for a while.
+
 **It learns what hits it (3.5.5).** Every time its health drops, the animation the attacker started just before is written down under its id:
 
 - how far away they were when it began
@@ -548,7 +558,7 @@ Latest results, at 90 ms simulated ping:
 
 | Check | Result |
 |---|---|
-| Brain spec (Luau) | 665 passed, 0 failed |
+| Brain spec (Luau) | 678 passed, 0 failed |
 | Roblox run: normal start on PC | 163 passed, 0 failed |
 | Roblox run: phone, no WindUI, controls fighting back | 49 passed, 0 failed |
 | Roblox run: start-up breaks halfway | 13 passed, 0 failed |
@@ -556,7 +566,7 @@ Latest results, at 90 ms simulated ping:
 | Runtime cases (15) | 163 passed, 0 failed |
 | Normal gauntlet, 12 seeds (the test requires 10 wins) | 11 of 12 won (12 of 12 on 3.4; the seed it loses changes with any small tweak) |
 | Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 10 of 12 won (9 of 12 on 3.4) |
-| Arena on 3.5.1 to 3.5.5 | not run in full (the two gauntlet lines above were measured on 3.5.0; a Normal run on 3.5.1 gave 10 of 12) |
+| Arena on 3.5.1 to 3.5.6 | not run in full (the two gauntlet lines above were measured on 3.5.0; a Normal run on 3.5.1 gave 10 of 12) |
 | Brutal gauntlet (two bots attack at once, tougher bots) | 0 of 12 won when last measured (version 2.5); not run since |
 | Brain cost | about 0.45 ms per update in Fengari |
 | Prediction A/B at 150 ms ping, 16 seeds | Bullets hit 78% with prediction on vs 76% off; skills 50.5% vs 47.6% (measured on version 2.2) |

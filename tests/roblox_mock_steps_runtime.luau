@@ -713,6 +713,7 @@ elseif CASE == "training" then
   RunFrames(10, world)
   exports = 0
   api.brain.trainingDirty = true
+  api.brain.trainingUrgent = true         -- (as after a win or a loss: saved at once)
   RunFrames(120, world)
   check("a save that fails is tried once, not every frame", exports == 1, exports)
   RunFrames(60 * 20, world)
@@ -720,8 +721,9 @@ elseif CASE == "training" then
   -- the disk works again: the next try, half a minute after the failed one, saves
   writefile = function(name, data) files[name] = data end
   RunFrames(60 * 12, world)
-  check("tried again half a minute later, and saved", exports == 2 and files["UndyingHeroAI_training.json"] ~= nil
-    and api.brain.trainingDirty == false, exports)
+  -- (the dirty flag is not checked: from 3.5.6 every hit and every answer to an attack teaches it
+  -- something, so there is new learning to save again a moment after any save)
+  check("tried again half a minute later, and saved", exports == 2 and files["UndyingHeroAI_training.json"] ~= nil, exports)
   -- by now the network has learned from this player
   local before = api.brain:learned()
   check("the network has learned something", before.samples >= 20 and before.steps >= 20 and before.players >= 1,
