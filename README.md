@@ -691,4 +691,4 @@ Point blank, more than half of the losses at 900 studs/s are balls that go out a
 
 **Live game: it does not work there.** Version 1.2.0 was kicked as soon as it was loaded, while switched off and before it had pressed anything. The game reacts to a script running, not to how it blocks. This project does not try to get around that, so don't keep loading it in Blade Ball: repeated kicks can end in a ban.
 
-`bladeball/core_next.lua` is a further predictor, without any Roblox code. It also backs away as the ball speeds up. In the arena, starting 10 to 25 studs apart at 900 studs/s, that took 40 blocks in a row from 26% to 67%. It could drive a bot in a game of your own.
+`bladeball/core_next.lua` is a further predictor, without any Roblox code. It also backs away as the ball speeds up. In the arena, starting 10 to 25 studs apart at 900 studs/s, that took 40 blocks in a row from 32% to 67% (600 fights each, seeds not used for tuning). It could drive a bot in a game of your own.
