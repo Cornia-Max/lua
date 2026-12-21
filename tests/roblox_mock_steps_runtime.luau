@@ -11,7 +11,8 @@
 --   jump      one jump is one jump message
 --   badmodel  a malformed character doesn't stop the frame; a step that keeps failing lets go
 --   menu      punches held back by the open menu are not counted as thrown
---   training  "Forget all training" forgets the network too; a failed save waits before it is tried again
+--   training  Training.forget() forgets the network too; a failed save waits before it is tried again
+--   backup    the training is copied to a backup at start, and comes back from it after a wipe or a bad file
 --   sees      their character by the game's name for it; awakened only by the game's flag; the wall beside us
 --   close     the X on the WindUI window hides the menu instead of removing it for good
 --   blast     a blast moved by script is seen flying at us, from behind too; a new effect in front of a facing player is their shot
@@ -729,7 +730,8 @@ elseif CASE == "training" then
   check("the network has learned something", before.samples >= 20 and before.steps >= 20 and before.players >= 1,
     before.samples .. " samples, " .. before.players .. " players")
   local w0, wN = api.brain.net.w[1][1][1], api.brain.net.w[2][3][5]
-  E["Forget all training"].Callback()
+  check("no button in the menu deletes the training", E["Forget all training"] == nil)
+  api.Training.forget()                   -- (console only, on purpose)
   local after = api.brain:learned()
   check("Forget all training: the players are forgotten", after.players == 0, after.players)
   check("and the network starts from nothing again", after.samples == 0 and after.steps == 0,
@@ -879,6 +881,53 @@ elseif CASE == "weights" then
   local okBtn = pcall(function() E["Show what it has logged"]:Press() end)
   if not okBtn then api.Training.saveText(true) end
   check("asked for, it is written at once", type(files["UndyingHeroAI_weights.txt"]) == "string")
+elseif CASE == "backup" then
+  ----------------------------------------------------------------------------
+  local Http = game:GetService("HttpService")
+  local MAIN, BACK = "UndyingHeroAI_training.json", "UndyingHeroAI_training_backup.json"
+  local files = {}
+  writefile = function(n, d) files[n] = d end
+  readfile = function(n) return files[n] end
+  isfile = function(n) return files[n] ~= nil end
+  -- it knows a few players and has learned a while
+  for _, name in ipairs({ "Rival", "Bully", "Turtle" }) do
+    local p = api.brain:_profile(name)
+    p.swings, p.landed, p.myHit = 30, 12, 20
+  end
+  api.brain.net.steps = 900
+  api.SaveTraining()
+  check("the training file is written", type(files[MAIN]) == "string")
+  -- the next run starts: the file is loaded and copied to the backup
+  api.LoadTraining()
+  check("a backup copy is made at the start", files[BACK] == files[MAIN] and api.State.trainingFrom == "file", api.State.trainingFrom)
+  local good = files[BACK]
+  -- the accident: the training file is overwritten with nothing in it
+  files[MAIN] = Http:JSONEncode(api.Brain.new(api.brain.cfg):exportTraining())
+  api.brain.profiles = {}
+  api.brain.net.steps = 0
+  api.LoadTraining()
+  check("a wiped training file: what it knew comes back from the backup", api.brain.profiles["Rival"] ~= nil
+    and api.brain.profiles["Turtle"] ~= nil and api.State.trainingFrom == "backup", api.State.trainingFrom)
+  check("the players' numbers are back", api.brain.profiles["Rival"].swings == 30 and api.brain.net.steps == 900,
+    api.brain.net.steps)
+  check("the empty file didn't replace the backup", files[BACK] == good)
+  -- a file cut short by the game closing mid-write
+  files[MAIN] = string.sub(good, 1, 200)
+  api.brain.profiles = {}
+  api.LoadTraining()
+  check("an unreadable training file: loaded from the backup", api.brain.profiles["Bully"] ~= nil and api.State.trainingFrom == "backup")
+  check("and the backup is still whole", files[BACK] == good)
+  -- no training file at all
+  files[MAIN] = nil
+  api.brain.profiles = {}
+  api.LoadTraining()
+  check("no training file: loaded from the backup", api.brain.profiles["Rival"] ~= nil)
+  -- once it has learned more, the bigger file becomes the backup
+  api.brain:_profile("Newcomer").swings = 5
+  api.brain.net.steps = 1500
+  api.SaveTraining()
+  api.LoadTraining()
+  check("a fuller training file becomes the new backup", files[BACK] == files[MAIN] and files[BACK] ~= good)
 else
   error("unknown MockCase " .. tostring(CASE))
 end

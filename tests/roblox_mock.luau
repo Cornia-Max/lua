@@ -371,8 +371,28 @@ function VIM_:SendTouchEvent(id, state, x, y)
   if state == 0 then punchAnim() end
 end
 
+-- JSON as a round trip: encoding gives a text that decodes back to a copy of
+-- what went in (the text itself isn't real JSON). A text that was cut short,
+-- or that this mock never produced, fails to decode, as broken JSON would.
 local Http = {}
-function Http:JSONEncode(t) return "{json}" end
+local jsonStore, jsonN = {}, 0
+local function jsonCopy(v)
+  if type(v) ~= "table" then return v end
+  local out = {}
+  for k, x in pairs(v) do out[k] = jsonCopy(x) end
+  return out
+end
+function Http:JSONEncode(t)
+  jsonN = jsonN + 1
+  local text = "{json#" .. jsonN .. string.rep(" ", 300) .. "}"
+  jsonStore[text] = jsonCopy(t)
+  return text
+end
+function Http:JSONDecode(text)
+  local v = jsonStore[text]
+  if v == nil then error("mock: can't parse JSON") end
+  return jsonCopy(v)
+end
 local Stats_ = { Network = { ServerStatsItem = { ["Data Ping"] = { GetValue = function() return 80 end } } } }
 local StarterGui_ = {}
 function StarterGui_:SetCore() end

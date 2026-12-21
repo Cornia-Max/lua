@@ -318,14 +318,17 @@ do
   E["Highlight target"]:Set(false)
   check("highlight off removes it", api.State.highlight == nil)
   E["Highlight target"]:Set(true)
-  E["Forget learned data"].Callback()
+  E["Forget this fight's enemy models"].Callback()
+  E["Forget this fight's enemy models"].Callback()      -- (two taps)
   rival.UserId = 42
   E["My Roblox friends count as friends"]:Set(true)
   RunFrames(30, world)
   E["My Roblox friends count as friends"]:Set(false)
   api.SetFriend("Somebody", true)
   E["Clear all friends"].Callback()
-  check("clear all friends", next(api.Settings.Friends) == nil)
+  check("one tap doesn't clear the friends list", next(api.Settings.Friends) ~= nil)
+  E["Clear all friends"].Callback()
+  check("clear all friends (second tap)", next(api.Settings.Friends) == nil)
 
   -- on-screen panel on PC: switch it on, open and close the menu from it
   E["On-screen buttons"]:Set(false)
@@ -684,7 +687,7 @@ do
   api.brain.profiles = {}
   api.LoadTraining()
   check("training is read back on the next run", api.brain.profiles["Rival"] ~= nil and api.brain.profiles["Rival"].swings == 7)
-  check("the menu has the training controls", E["Save training now"] ~= nil and E["Forget all training"] ~= nil and E["Thinking view"] ~= nil)
+  check("the menu has the training controls", E["Save training now"] ~= nil and E["Forget all training"] == nil and E["Thinking view"] ~= nil)
   -- the thinking view
   api.SetEnabled(true)
   api.Settings.TargetMode = "Nearest Player"

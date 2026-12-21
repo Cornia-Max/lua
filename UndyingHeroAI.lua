@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   UNDYING HERO AI  ::  an AI that plays The Strongest Battlegrounds
-  Version 3.5.6-exp   (single-file build)
+  Version 3.5.7-exp   (single-file build)
 ================================================================================
 
   WHAT THIS IS
@@ -257,7 +257,8 @@
       beating them, less.
     * The training is saved to UndyingHeroAI_training.json after every win
       or loss and every 30 s, and loaded on the next run (needs an executor
-      that can write files). Main tab: Save training now, Forget all training.
+      that can write files). Main tab: Save training now. (No button deletes
+      the training, and a backup copy is kept: see THE TRAINING IS BACKED UP.)
     What this is not: a copy of the game's physics. The thinking space is
     the AI's own tracking and half-second prediction, and the simulated
     exchanges are a simple model of who does what first, not a replay of
@@ -444,6 +445,19 @@
     it, the copy was cut off and nothing will run.
     Or use the one-line loader from the README.
 
+  THE TRAINING IS BACKED UP (3.5.7)
+    Up to 3.5.6 the Main tab had a "Forget all training" button, one tap,
+    no question asked, right under the save buttons. Pressed by accident it
+    wiped everything the AI had learned, for good. It is gone. And now:
+    * every start, the training file is copied to
+      UndyingHeroAI_training_backup.json (never a smaller one over a bigger
+      one);
+    * if the training file is missing, unreadable or holds much less than
+      the backup, the backup is loaded by itself;
+    * the two buttons left that clear anything (this session's enemy
+      models, the friends list) need two taps and ignore the AI's own
+      clicks.
+
   THE WEIGHTS ON YOUR DEVICE (3.5.4)
     Next to UndyingHeroAI_training.json (one long line the script loads) it
     now writes UndyingHeroAI_weights.txt, made to be read: the network's
@@ -542,7 +556,7 @@ local Brain = (function()
 --@@BRAIN_BEGIN
 local Brain = {}
 Brain.__index = Brain
-Brain.VERSION = "3.5.6-exp"
+Brain.VERSION = "3.5.7-exp"
 
 local sqrt, abs, floor, exp, log = math.sqrt, math.abs, math.floor, math.exp, math.log
 local cos, sin = math.cos, math.sin
@@ -8731,13 +8745,55 @@ local function main()
     end
     return ok
   end
+  -- THE BACKUP. Every start, the training file as it was is copied to
+  -- UndyingHeroAI_training_backup.json, but never a smaller one over a
+  -- bigger one. If the training file is missing, can't be read (a write cut
+  -- short when the game closed), or holds much less than the backup, the
+  -- backup is loaded instead: what it had learned comes back by itself.
+  Training.BACKUP_FILE = "UndyingHeroAI_training_backup.json"
+  function Training.read(file)
+    local data, raw = nil, nil
+    pcall(function()
+      if isfile(file) then
+        raw = readfile(file)
+        data = HttpService:JSONDecode(raw)
+      end
+    end)
+    if type(data) ~= "table" then return nil, nil, -1 end
+    -- how much is in it: the network's learning steps, and 50 for every player and learned attack
+    local size = 0
+    pcall(function()
+      size = tonumber(data.net and data.net.steps) or 0
+      for _ in pairs(data.profiles or {}) do size = size + 50 end
+      for _ in pairs(data.atkBook or {}) do size = size + 50 end
+    end)
+    return data, raw, size
+  end
   local function loadTraining()
     if type(readfile) ~= "function" or type(isfile) ~= "function" then return end
-    pcall(function()
-      if not isfile(TRAINING_FILE) then return end
-      local ok, n = brain:importTraining(HttpService:JSONDecode(readfile(TRAINING_FILE)))
-      if ok then State.trainingLoaded = n end
-    end)
+    local main, mainRaw, mainSize = Training.read(TRAINING_FILE)
+    local back, _, backSize = Training.read(Training.BACKUP_FILE)
+    local use, from = main, "file"
+    if back and (not main or mainSize < backSize * 0.5) then use, from = back, "backup" end
+    if use then
+      pcall(function()
+        local ok, n = brain:importTraining(use)
+        if ok then
+          State.trainingLoaded = n
+          State.trainingFrom = from
+        end
+      end)
+    end
+    if main and mainRaw and mainSize > 0 and mainSize >= backSize and type(writefile) == "function" then
+      pcall(function() writefile(Training.BACKUP_FILE, mainRaw) end)
+    end
+    if from == "backup" and State.trainingLoaded then
+      pcall(function()
+        task.delay(4, function()
+          notify("Undying Hero AI", "The training file was empty or unreadable: what it had learned was brought back from the backup copy")
+        end)
+      end)
+    end
   end
   function Training.forget()
     brain.profiles, brain.routeBook, brain.moveBook, brain.routeFail = {}, {}, {}, {}
@@ -8746,6 +8802,10 @@ local function main()
     -- newly built one are put in through the brain's own export and import.
     pcall(function() brain:importTraining({ net = Brain.new(brain.cfg):exportTraining().net }) end)
     saveTraining()
+    -- (asked for on purpose, from the console: the backup goes too, or the next start would bring it all back)
+    if type(writefile) == "function" then
+      pcall(function() writefile(Training.BACKUP_FILE, HttpService:JSONEncode(brain:exportTraining())) end)
+    end
   end
   loadTraining()
 
@@ -10724,10 +10784,9 @@ local function main()
       local ok = saveTraining()
       notify("Undying Hero AI", ok and ("Training saved: " .. Training.count() .. " player(s)") or "This executor can't write files: training lasts for this run only")
     end })
-    Main:Button({ Title = "Forget all training", Desc = "Start from nothing again", Callback = function()
-      Training.forget()
-      notify("Undying Hero AI", "Training forgotten")
-    end })
+    -- (3.5.7: there is no button that deletes the training any more. One tap on
+    -- it, next to the save buttons, wiped everything it had learned, with no
+    -- way back. Training.forget() is still there for the console.)
     UI.humanToggle = Main:Toggle({ Title = "Humanize", Desc = "Play like a person: no camera lock (the view turns toward the enemy naturally), human reaction time, and the character turns instead of snapping round",
       Value = Settings.Humanize == true, Callback = function(v)
         v = v and true or false
@@ -10850,8 +10909,25 @@ local function main()
       Value = Settings.ConfirmMoves, Callback = function(v) Settings.ConfirmMoves = v and true or false end })
     Exp:Toggle({ Title = "Director camera", Desc = "Cinematic side-on framing for recording", Value = Settings.DirectorCam,
       Callback = function(v) Settings.DirectorCam = v and true or false; if not v then pcall(restoreCamera) end end })
-    Exp:Button({ Title = "Forget learned data", Desc = "Reset enemy models and tactic stats",
-      Callback = function() brain:forget(); notify("Undying Hero AI", "Learned data cleared") end })
+    -- A button that clears something needs two taps within three seconds, and
+    -- is never pressed by one of the AI's own clicks.
+    UI.twice = function(key, what)
+      if selfClicked() then return false end
+      local t = os.clock()
+      if UI.twiceKey == key and t - (UI.twiceAt or -10) < 3 then
+        UI.twiceKey = nil
+        return true
+      end
+      UI.twiceKey, UI.twiceAt = key, t
+      notify("Undying Hero AI", "Tap again within 3 seconds to " .. what)
+      return false
+    end
+    Exp:Button({ Title = "Forget this fight's enemy models", Desc = "Resets what it tracked about the players around it in this session (not the saved training). Tap twice",
+      Callback = function()
+        if not UI.twice("forget", "reset this session's enemy models") then return end
+        brain:forget()
+        notify("Undying Hero AI", "This session's enemy models were reset. The saved training is untouched")
+      end })
 
     -- CAMERA & MOVEMENT
     local Cam = newTab({ Title = "Camera & Movement", Icon = "camera" })
@@ -10930,7 +11006,8 @@ local function main()
       Callback = hotkey("friend", friendCurrentTarget) })
     Friends:Toggle({ Title = "My Roblox friends count as friends", Desc = "Checks each player against your Roblox friends list",
       Value = Settings.RobloxFriendsAreFriends, Callback = function(v) Settings.RobloxFriendsAreFriends = v and true or false end })
-    Friends:Button({ Title = "Clear all friends", Callback = function()
+    Friends:Button({ Title = "Clear all friends", Desc = "Tap twice", Callback = function()
+      if not UI.twice("friends", "clear the whole friends list") then return end
       Settings.Friends = {}
       saveFriends()
       if UI.friends then pcall(function() UI.friends:SetDesc(friendsText()) end) end

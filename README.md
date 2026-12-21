@@ -37,6 +37,17 @@ To skip WindUI completely and use only the button panel, run `getgenv().UndyingH
 - **Knows every character.** It reads your character from the move tools in your backpack, and switches its move list when you change character or awaken. To force a character, use **Main → Character** or the panel's **CHAR** button (it cycles through all 13, then back to Auto).
 - **Knows the enemy's character too.** It reads the game's own name for their character, so it knows who has a counter (and which counters bounce projectiles back), what each of their moves reaches, and when they awaken. It keeps away from an awakened enemy.
 
+## The training is backed up
+
+Up to 3.5.6 the Main tab had a **Forget all training** button: one tap, no question asked, right under the save buttons. Pressed by accident, it wiped everything the AI had learned, for good. From 3.5.7:
+
+- **That button is gone.** Nothing in the menu deletes the training. (`Training.forget()` is still there from the console.)
+- **A backup is kept.** Every start, the training file is copied to `UndyingHeroAI_training_backup.json`, never a smaller one over a bigger one.
+- **It restores itself.** If the training file is missing, cannot be read (a write cut short when the game closed), or holds much less than the backup, the backup is loaded instead and a notice says so.
+- **The two buttons left that clear anything** (this session's enemy models, the friends list) need two taps within three seconds and ignore the AI's own clicks.
+
+Training that was wiped before 3.5.7 cannot be brought back: there was no backup then.
+
 ## The weights on your device
 
 The script keeps its training in `UndyingHeroAI_training.json`, one long line it loads on the next run. From 3.5.4 it also writes **`UndyingHeroAI_weights.txt`**, made to be read:
@@ -314,7 +325,7 @@ The simulations use that player's profile: how often they guard, how often they 
 - how its own punches fared against them: landed, or did nothing;
 - who beat whom. Losing to someone makes it more careful with them (their hits count for more in the simulations); beating them, less.
 
-It is saved to `UndyingHeroAI_training.json` after every win or loss and every 30 seconds, and loaded on the next run, so it doesn't start from nothing. That needs an executor that can write files; without one the training lasts for the run. **Main → Save training now** and **Forget all training** do what they say.
+It is saved to `UndyingHeroAI_training.json` after every win or loss and every 30 seconds, and loaded on the next run, so it doesn't start from nothing. That needs an executor that can write files; without one the training lasts for the run. **Main → Save training now** saves it at once. Nothing in the menu deletes it, and a backup copy is kept (see *The training is backed up*).
 
 What this is not: a copy of the game's physics. The thinking space is the AI's own tracking plus a half-second prediction, drawn from above. The simulated exchanges are a simple model of who does what first, not a replay of the game. I haven't been able to check any of it in the live game.
 
@@ -551,7 +562,7 @@ This runs:
   - a phone where WindUI can't be downloaded and the game's own controls fight the AI's movement
   - a start-up that breaks halfway, to check the error box and the clean-up
 - nine real-game fight scenarios in the Roblox mock (see below)
-- fifteen runtime cases, one per fault the 3.5 code review found in the Roblox half (each starts from a freshly loaded script, and each fails on the build that had the fault)
+- sixteen runtime cases, one per fault the 3.5 code review found in the Roblox half (each starts from a freshly loaded script, and each fails on the build that had the fault)
 - the headless gauntlet
 
 Latest results, at 90 ms simulated ping:
@@ -563,10 +574,10 @@ Latest results, at 90 ms simulated ping:
 | Roblox run: phone, no WindUI, controls fighting back | 49 passed, 0 failed |
 | Roblox run: start-up breaks halfway | 13 passed, 0 failed |
 | Real-game fight scenarios (9) | 63 passed, 0 failed |
-| Runtime cases (15) | 163 passed, 0 failed |
+| Runtime cases (16) | 173 passed, 0 failed |
 | Normal gauntlet, 12 seeds (the test requires 10 wins) | 11 of 12 won (12 of 12 on 3.4; the seed it loses changes with any small tweak) |
 | Hard gauntlet (full-strength bots plus a 3-bot boss squad) | 10 of 12 won (9 of 12 on 3.4) |
-| Arena on 3.5.1 to 3.5.6 | not run in full (the two gauntlet lines above were measured on 3.5.0; a Normal run on 3.5.1 gave 10 of 12) |
+| Arena on 3.5.1 to 3.5.7 | not run in full (the two gauntlet lines above were measured on 3.5.0; a Normal run on 3.5.1 gave 10 of 12) |
 | Brutal gauntlet (two bots attack at once, tougher bots) | 0 of 12 won when last measured (version 2.5); not run since |
 | Brain cost | about 0.45 ms per update in Fengari |
 | Prediction A/B at 150 ms ping, 16 seeds | Bullets hit 78% with prediction on vs 76% off; skills 50.5% vs 47.6% (measured on version 2.2) |
