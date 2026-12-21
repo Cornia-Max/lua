@@ -44,6 +44,8 @@ local function rules()
               curve = R(1.6, 5), curveGrow = R(0, 3), fps = ({ 30, 45, 60, 60 })[math.floor(R(1, 4.99))],
               owd = R(0.015, 0.09), jitter = R(0, 0.012), pingErr = R(-0.015, 0.02) }
   if ARENA_LIE then r.lie = ARENA_LIE end      -- the ball reports this share of its real speed
+  r.follow = rnd() < 0.5
+  if ARENA_FOLLOW ~= nil then r.follow = ARENA_FOLLOW end
   if ARENA_FPS then r.fps = ARENA_FPS end
   if ARENA_PING then r.owd = ARENA_PING / 2 end
   return r
@@ -60,7 +62,7 @@ local function match(opt)
     local a = R(0, 6.283)
     local d = R(opt.dist[1], opt.dist[2])
     P[i] = i == 1 and { x = 0, y = 3, z = 0, vx = 0, vz = 0, alive = true }
-      or { x = math.cos(a) * d, y = 3, z = math.sin(a) * d, vx = 0, vz = 0, alive = true, home = d }
+      or { x = math.cos(a) * d, y = 3, z = math.sin(a) * d, vx = 0, vz = 0, alive = true, home = d, follow = ru.follow }
   end
   -- the first ball comes from far enough out to be seen for 0.6 s or more
   local far = math.max(opt.speed * 0.7, 40)
@@ -105,14 +107,16 @@ local function match(opt)
     t = t + STEP
     if t >= walkAt then
       walkAt = t + R(0.3, 1.2)
-      for _, p in ipairs(P) do local a, s = R(0, 6.283), rnd() < 0.7 and 16 or 0; p.vx, p.vz = math.cos(a) * s, math.sin(a) * s end
+      for _, p in ipairs(P) do if not p.led then local a, s = R(0, 6.283), rnd() < 0.7 and 16 or 0; p.vx, p.vz = math.cos(a) * s, math.sin(a) * s end end
     end
     for i, p in ipairs(P) do
       p.x, p.z = p.x + p.vx * STEP, p.z + p.vz * STEP
       if i > 1 then      -- others keep roughly their distance, so a duel up close stays one
-        local _, _, _, d = unit(p.x - P[1].x, 0, p.z - P[1].z)
-        local k = math.clamp((p.home - d) / math.max(d, 1), -1, 1) * STEP
-        p.x, p.z = p.x + (p.x - P[1].x) * k, p.z + (p.z - P[1].z) * k
+        -- (half of them come after you when you back off, as fast as you walk;
+        -- the others only keep from coming closer than they were)
+        local ux, _, uz, d = unit(p.x - P[1].x, 0, p.z - P[1].z)
+        local go = math.clamp(p.home - d, p.follow and -16 or 0, 16) * STEP
+        p.x, p.z = p.x + ux * go, p.z + uz * go
       end
     end
     -- presses reaching the server
@@ -196,11 +200,15 @@ local function match(opt)
         local mine = s[8] == 1
         local n = 0
         for _, p in ipairs(P) do if p.alive then n = n + 1 end end
-        local press = ai:update({ t = t, dt = t - lastFrame, ping = math.max(2 * ru.owd + ru.pingErr + R(-0.004, 0.004), 0.005), alive = n,
+        local press, info = ai:update({ t = t, dt = t - lastFrame, ping = math.max(2 * ru.owd + ru.pingErr + R(-0.004, 0.004), 0.005), alive = n,
           me = { x = P[1].x, y = 3, z = P[1].z, vx = P[1].vx, vy = 0, vz = P[1].vz },
           balls = { { id = 1, x = s[2], y = s[3], z = s[4], vx = s[5] * (ru.lie or 1), vy = s[6] * (ru.lie or 1), vz = s[7] * (ru.lie or 1),
             target = mine and "me" or ("p" .. s[8]), tx = s[9], ty = 3, tz = s[10], tvx = s[11], tvy = 0, tvz = s[12] } } })
         lastFrame = t
+        -- walking away when it says so (it takes the walk over while it does)
+        if info and info.away and ARENA_WALK ~= false then
+          P[1].vx, P[1].vz, P[1].led = info.away[1] * 16, info.away[2] * 16, true
+        elseif P[1].led then P[1].vx, P[1].vz, P[1].led = 0, 0, nil end
         if press then res.pressAt = t; arrivals[#arrivals + 1] = t + ru.owd + rnd() * ru.jitter; table.sort(arrivals) end
       end
     end
@@ -240,6 +248,16 @@ elseif MODE:sub(1, 5) == "close" then
     end
     print(string.format("close %d %d %d %d %d", sp, won, N, ok, cant))
   end
+elseif MODE == "climb" then
+  -- up close (10 to 25 studs) and the ball gets faster with every return, to
+  -- 2000: how many blocks, and how fast a ball it still blocked
+  local ok, tops, w = 0, {}, 0
+  for _ = 1, N do
+    local r = match({ n = 2, speed = 100, grow = 0.05, cap = 2000, dist = { 10, 25 }, skill = 1, stop = 100 })
+    ok = ok + r.blocks; tops[#tops + 1] = r.maxSpeed; if r.win then w = w + 1 end
+  end
+  table.sort(tops)
+  print(string.format("climb 0 %d %d %d %d", w, N, ok, math.floor(tops[math.ceil(#tops / 2)])))
 elseif MODE == "round" then
   -- eight players who miss sometimes, last one standing
   local won, dead, faced, blocks = 0, 0, 0, 0
